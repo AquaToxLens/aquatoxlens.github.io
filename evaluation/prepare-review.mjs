@@ -5,11 +5,13 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile, readdir, mkdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const json = (value) => JSON.stringify(value, null, 2) + "\n";
 const safeId = (value) => String(value).replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 130);
+const relativeFile = (folder, file) => path.relative(path.resolve(folder), path.resolve(file))
+  .split(path.sep).join("/");
 
 async function pdfFiles(directory) {
   const files = [];
@@ -74,14 +76,6 @@ function separateImages(input) {
   return { candidate: walk(input), files: [...files.values()], references };
 }
 
-function publicRubricMarkdown(rubric, criteria) {
-  const cell = (v) => String(v ?? "").replaceAll("|", "\\|").replaceAll("\n", "<br>");
-  return `# 평가 기준\n\n원본 파일: ${rubric.source?.file || "별도 기준표"}\n\n` +
-    "| 번호 | 영역 | 항목 | O 판정 기준 | 원본 셀 |\n|---|---|---|---|---|\n" +
-    criteria.map((c) => `| ${c.id} | ${cell(c.domain)} | ${cell(c.label)} | ${cell(c.pass_rule)} | ${cell(c.source_cell)} |`).join("\n") +
-    `\n\n기준 정의의 전체 규칙과 보류 목록은 rubric.json을 함께 확인하세요.\n`;
-}
-
 export async function prepareReview(exportPath, rubricPath, pdfDirectory, outputDirectory) {
   // 출력 폴더는 새로 만들며 기존 결과를 덮어쓰지 않습니다.
   try { await stat(outputDirectory); throw new Error("출력 경로가 이미 있습니다. 새 폴더를 지정하세요."); }
@@ -102,7 +96,8 @@ export async function prepareReview(exportPath, rubricPath, pdfDirectory, output
     const digest = sha256(bytes);
     if (!pdfIndex.has(digest)) pdfIndex.set(digest, file);
   }
-  const instructions = await readFile(new URL("./review-instructions.md", import.meta.url));
+  const instructionsPath = fileURLToPath(new URL("./review-instructions.md", import.meta.url));
+  const instructions = await readFile(instructionsPath);
   const exclusions = await readFile(new URL("../docs/research/development-exclusions.md", import.meta.url), "utf8");
   const knownDevelopmentDois = new Set((exclusions.match(/10\.\d{4,9}\/[^\s|)]+/g) || [])
     .map((doi) => doi.replace(/[.,;]+$/, "").toLowerCase()));
@@ -129,29 +124,18 @@ export async function prepareReview(exportPath, rubricPath, pdfDirectory, output
       external, separated, candidateBytes, candidateDigest: sha256(candidateBytes),
       development: knownDevelopmentDois.has(doi) };
   });
-  let originalRubric;
-  if (rubric.source?.file) {
-    if (path.basename(rubric.source.file) !== rubric.source.file)
-      throw new Error("기준표 원본 이름에는 경로를 넣을 수 없습니다.");
-    originalRubric = await readFile(path.join(path.dirname(rubricPath), rubric.source.file));
-    if (sha256(originalRubric) !== rubric.source.sha256)
-      throw new Error("기준표 원본의 SHA-256이 정의 파일과 다릅니다.");
-  }
+  // 기준은 전달받은 JSON 한 곳에서 관리합니다. source는 전사 이력이며
+  // 원본 엑셀의 파일 경로로 사용하지 않습니다. 별도 common 사본도 만들지 않습니다.
   await mkdir(outputDirectory, { recursive: false });
-  const common = path.join(outputDirectory, "common");
-  await mkdir(common);
   const save = (name, bytes) => writeFile(name, bytes, { flag: "wx" });
-  await save(path.join(common, "rubric.json"), rubricBytes);
-  await save(path.join(common, "review-instructions.md"), instructions);
-  const verbatim = path.join(path.dirname(rubricPath), "평가기준_원문변환.md");
-  try { await save(path.join(common, "rubric.md"), await readFile(verbatim)); }
-  catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    await save(path.join(common, "rubric.md"), publicRubricMarkdown(rubric, criteria));
-  }
-  if (originalRubric) await save(path.join(common, rubric.source.file), originalRubric);
+  const rubricFile = relativeFile(outputDirectory, rubricPath);
+  const instructionsFile = relativeFile(outputDirectory, instructionsPath);
   const manifest = { schema_version: 1, created_at: new Date().toISOString(),
     export_sha256: sha256(exportBytes), rubric_sha256: rubricDigest,
+    shared_files: {
+      rubric: { file: rubricFile, sha256: rubricDigest },
+      instructions: { file: instructionsFile, sha256: sha256(instructions) },
+    },
     scoring_performed: false, external_requests_made: false,
     note: "논문별 전달 자료입니다. 원문·실제 화면·공식 외부 자료 확인 없이 채점하지 마세요.",
     papers: [] };
@@ -189,6 +173,10 @@ export async function prepareReview(exportPath, rubricPath, pdfDirectory, output
       schema_version: 1, paper_id: plan.paper.id, doi: plan.paper.publication?.doi || "",
       source_pdf: { file: "source.pdf", original_name: path.basename(plan.pdf), sha256: plan.digest },
       candidate_sha256: plan.candidateDigest, rubric_sha256: rubricDigest,
+      rubric_file: relativeFile(folder, rubricPath),
+      review_instructions_file: relativeFile(folder, instructionsPath),
+      source_export_sha256: manifest.export_sha256,
+      scoring_performed: false,
       extraction_metadata: plan.originalMeta,
       image_files: plan.separated.files.map(({ bytes, ...file }) => ({ ...file, bytes: bytes.length })),
       image_references: plan.separated.references,
@@ -199,14 +187,6 @@ export async function prepareReview(exportPath, rubricPath, pdfDirectory, output
       ui_evidence_status: "not_collected_by_preparer",
     };
     await save(path.join(folder, "manifest.json"), json(paperManifest));
-    await save(path.join(folder, "README.md"), `# 논문 검토 자료\n\n${plan.paper.publication?.title || plan.paper.id}\n\n` +
-      "1. common/review-instructions.md를 Claude 대화에 붙여 넣습니다.\n" +
-      "2. common/rubric.md와 rubric.json, 이 폴더의 source.pdf·candidate.json·external-evidence.json·review.template.json을 첨부합니다.\n" +
-      "3. images/의 실제 이미지를 첨부하고, 화면 평가에는 실제 캡처·원문 링크 확인 기록을 추가합니다. JSON의 이미지 경로만으로 시각 검사를 대신하지 마세요.\n" +
-      "4. 원본 기준 XLSX는 사람이 확인하는 공식 양식입니다. 필요시 함께 첨부합니다.\n" +
-      "5. review.template.json의 구조를 유지한 review.json을 받고, 근거와 보류 항목을 사람이 확인합니다.\n\n" +
-      `개발 노출 확인: ${plan.development ? "있음 — 최종 독립 평가에 포함하지 않음" : "자동 판정 불가 — 팀 분할 확인 필요"}.\n` +
-      "화면 증거 양식은 아직 빈 상태입니다. 누락된 증거를 정상 표시 또는 N/A로 간주하지 마세요.\n");
     manifest.papers.push({ paper_id: plan.paper.id, folder: plan.id,
       candidate_sha256: plan.candidateDigest, source_sha256: plan.digest,
       development_exposure_detected: plan.development,
@@ -214,7 +194,11 @@ export async function prepareReview(exportPath, rubricPath, pdfDirectory, output
   }
   await save(path.join(outputDirectory, "manifest.json"), json(manifest));
   await save(path.join(outputDirectory, "README.md"), "# 논문별 교차검토 패키지\n\n" +
-    "common/의 기준과 지침은 공통이며 각 논문은 별도 대화에서 검토합니다. 100편 전체 JSON을 한꺼번에 첨부하지 마세요.\n\n" +
+    `공통 [평가기준 JSON](<${rubricFile}>)과 [검토 지침](<${instructionsFile}>)을 사용합니다. ` +
+    "기준과 지침은 복사하지 않고 원래 위치를 참조합니다. 이 폴더를 다른 곳으로 옮기거나 전달할 때에는 해당 파일도 따로 첨부하세요. 원본 엑셀은 필요하지 않습니다.\n\n" +
+    "논문마다 별도 대화에서 기준 JSON·지침과 source.pdf·candidate.json·external-evidence.json·review.template.json·images/의 실제 그림을 제공합니다. " +
+    "화면 기준에는 실제 캡처와 링크 확인 기록도 필요합니다. 빈 UI 양식은 증거가 아닙니다.\n\n" +
+    "아직 채점하지 않았습니다. review.template.json을 작성한 review.json을 해당 논문 폴더에 저장하고 review-results.mjs로 검사하세요. 개발 노출 여부는 각 manifest.json을 확인합니다.\n\n" +
     "원문·수치·이용조건은 보존하고 중복 workspace와 base64 이미지는 전달 자료에서 분리했습니다. 서버 요청이나 자동 채점은 실행하지 않았습니다. 원래 대시보드 백업은 그대로 보관하세요.\n\n" +
     "LLM 채점은 검토 초안입니다. 미확인 항목은 공란으로 남기며, 사람의 원문 점검 없이 정답셋으로 취급하지 않습니다.\n");
   return manifest;

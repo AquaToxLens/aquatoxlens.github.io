@@ -57,8 +57,29 @@ test("review package preserves evidence and separates duplicate images without j
   assert.match(template.items[7].note, /보류/);
   assert.equal(manifest.scoring_performed, false);
   assert.equal(manifest.external_requests_made, false);
+  const rubricReference = path.resolve(f.out, manifest.shared_files.rubric.file);
+  assert.equal(rubricReference, f.rubricPath);
+  assert.equal(sha256(await readFile(rubricReference)), manifest.rubric_sha256);
+  assert.equal(path.resolve(paperDir, provenance.rubric_file), f.rubricPath);
+  const instructionsReference = path.resolve(f.out, manifest.shared_files.instructions.file);
+  assert.equal(sha256(await readFile(instructionsReference)), manifest.shared_files.instructions.sha256);
+  assert.equal((await readdir(f.out)).includes("common"), false);
+  assert.equal(provenance.scoring_performed, false);
   assert.equal(provenance.independent_evaluation_eligible, null);
   assert.equal(JSON.parse(await readFile(path.join(paperDir, "ui-evidence.template.json"))).complete, false);
+});
+
+test("JSON-only rubric remains usable after deleting its original workbook", async (t) => {
+  const f = await fixture(t);
+  f.rubric.source = { file: "removed-original.xlsx", sha256: "b".repeat(64),
+    conversion: "Original wording verified before workbook removal" };
+  await writeFile(f.rubricPath, JSON.stringify(f.rubric));
+  const before = await readFile(f.rubricPath);
+  const manifest = await prepareReview(f.exportPath, f.rubricPath, f.pdfDir, f.out);
+  assert.deepEqual(await readFile(f.rubricPath), before);
+  assert.equal(manifest.rubric_sha256, sha256(before));
+  assert.deepEqual((await readdir(f.out)).sort(), ["README.md", "manifest.json", "test-paper"]);
+  await assert.rejects(readFile(path.join(f.folder, f.rubric.source.file)), /ENOENT/);
 });
 
 test("wrong PDF hash and malformed rubric fail before producing a misleading review package", async (t) => {
