@@ -7,7 +7,7 @@
 (function (root) {
   "use strict";
 
-  const VERSION = "2026-12-25.1";
+  const VERSION = "2026-12-29.1";
   const IDENTITY = [1, 0, 0, 1, 0, 0];
   const LIMITS = Object.freeze({
     panels: 16,
@@ -958,6 +958,22 @@
       return fallback(
         "다른 그림 캡션도 같은 이미지에 인접해 원본 페이지를 보존했습니다.",
       );
+    // 캡션 가까운 raster 객체가 전체 그림의 마지막 패널일 수 있습니다.
+    // 같은 캡션의 그리기 영역에 객체 바깥 패널/벡터가 확인되면 좁히지 않습니다.
+    if (
+      graphic &&
+      graphic.geometry_evidence.painted_marks > 1 &&
+      graphic.box.every((value, i) =>
+        i < 2 ? value <= selected.image.box[i] : value >= selected.image.box[i],
+      ) &&
+      graphic.geometry_evidence.graphics_box.some((value, i) => {
+        const margin = 2 / (i % 2 ? layout.height : layout.width);
+        return i < 2
+          ? value < selected.image.box[i] - margin
+          : value > selected.image.box[i] + margin;
+      })
+    )
+      return { ...graphic, model_box: modelBox };
     const mixed = embeddedImageTextRegion(layout, selected.image, caption);
     if (mixed) return { ...mixed, model_box: modelBox };
     // 한 이미지 바깥에 PDF 텍스트로 놓인 축/범례가 있으면 이미지 객체만 잘라서는 빠집니다.

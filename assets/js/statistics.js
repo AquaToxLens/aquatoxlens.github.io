@@ -6,6 +6,7 @@
 })(typeof window !== "undefined" ? window : globalThis, function () {
   "use strict";
   const VERSION = 2;
+  const RULES_REVISION = "2026-12-29.1";
   const TYPES = new Set([
     "mean",
     "median",
@@ -219,6 +220,37 @@
             source && typeof source === "object" && !Array.isArray(source),
         )
       : [];
+    // ± 자체는 SD/SE 정의가 아닙니다. 다른 표·그림의 정의도 가져오지 않습니다.
+    // 근거 누락은 원값을 삭제할 이유가 아니므로, 수치는 보존하고 해석만 검토 대상으로 둡니다.
+    const dispersionEvidence = [
+      row.source_text,
+      ...row.evidence_sources
+        .filter(
+          (source) =>
+            !present(row.figure_table) ||
+            !present(source.figure_table) ||
+            text(row.figure_table) === text(source.figure_table),
+        )
+        .map((source) => source.source_text),
+    ].map(text);
+    if (
+      /^(?:text|table)$/i.test(text(row.value_source)) &&
+      dispersionEvidence.some((source) => /±|\+\s*\/\s*-/.test(source))
+    ) {
+      const definitions = {
+        sd: /\bS\.?\s*D\.?\b|\bstandard deviations?\b|표준\s*편차/i,
+        se: /\bS\.?\s*E\.?\s*M?\.?\b|\bstandard errors?\b|표준\s*오차/i,
+      };
+      row.dispersion_unconfirmed_fields = Object.keys(definitions).filter(
+        (key) =>
+          present(row[key]) &&
+          !dispersionEvidence.some((source) => definitions[key].test(source)),
+      );
+      if (row.dispersion_unconfirmed_fields.length)
+        note(
+          `± 수치의 ${row.dispersion_unconfirmed_fields.map((key) => key.toUpperCase()).join("/")} 정의가 저장된 동일 표·본문 근거에서 확인되지 않음; 원값은 보존하되 산포 종류를 수동 확인해야 함`,
+        );
+    }
     row.has_numeric_result = QUANTITIES.some((key) => isNumeric(row[key]));
     if (typeof options.graphRequested === "boolean")
       row.graph_reading_requested = options.graphRequested;
@@ -292,6 +324,7 @@
     );
     row.normalization_notes = notes;
     row.statistics_schema_version = VERSION;
+    row.statistics_rules_revision = RULES_REVISION;
     return row;
   }
   const normalizeRows = (rows, options) => {
@@ -315,8 +348,13 @@
         ? text(row.response)
         : "수치 미보고";
     if (type === "mean") {
-      if (present(row.sd)) details.push(`SD ${row.sd}`);
-      if (present(row.se)) details.push(`SE ${row.se}`);
+      for (const key of ["sd", "se"])
+        if (present(row[key]))
+          details.push(
+            row.dispersion_unconfirmed_fields?.includes(key)
+              ? `산포 ${row[key]} (${key.toUpperCase()} 여부 미확인)`
+              : `${key.toUpperCase()} ${row[key]}`,
+          );
     }
     if (type === "median") {
       if (present(row.q1) || present(row.q3))
@@ -484,10 +522,11 @@
         ? 'graph_uncertainty나 missing_reason에 이미지 제약을 쓸 때는 "현재 본문 추출 요청에 그래프 이미지가 제공되지 않아 좌표를 판독하지 않음"처럼 현재 요청 범위만 설명한다.'
         : "현재 요청에 제공된 이미지 범위와 여기서 실제 확인한 근거만 설명한다.",
     ].join(" ");
-    return `통계 추출 규칙 v2:\n- mean에는 원문·표·범례가 평균이라고 명시한 값만 쓴다. 중앙값은 median, 배수 변화는 fold_change와 value, 백분율은 percent와 value, 범위는 range_min/range_max에 분리한다. 통계 유형이 불명확하면 unknown이다.\n- 2.6-fold decrease는 value=2.6, comparison_direction=decrease로 기록한다. 임의로 역수나 평균을 계산하지 않는다. 비교 기준을 comparison_reference에 원문대로 적는다.\n- 상자그림은 범례에서 중앙선·상자·수염의 정의를 확인하고 median/q1/q3/whisker_low/whisker_high를 별도 기록한다. 수염을 min/max로 간주하거나 SD/SE로 변환하지 않는다.\n- 없는 수치, SD, SE, n을 만들지 말고 빈 문자열로 둔다. 0은 유효한 값이다. n과 유의성만 확인한 경우 수치 판독 성공이 아니다.\n- graph_reading_status=numerical은 그래프에서 실제 결과값을 읽은 경우에만 사용한다. 정성·유의성만 읽으면 qualitative_only, 수치 판독이 불가능하면 unreadable이다. 추정 수치에는 graph_uncertainty, graph_details의 축 단위·선형/로그·패널·한계를 적는다.\n- evidence_sources는 [{source_type:'text|table|graph',source_page:'',figure_table:'',source_text:'짧은 원문 근거',endpoint:'',duration_value:'',comparison_reference:'',significance:'',value:'',median:''}] 형식으로 근거를 분리한다. 본문과 그림이 다르면 양쪽을 보존하고 evidence_conflict=true와 conflict_details에 차이를 적는다. 모델 판단을 검증 완료로 표시하지 않는다.\n- ${withImages ? "제공된 이미지의 축·범례가 식별되는 경우에만 수치를 판독한다. 불명확하면 값은 비워 둔다." : "이번 요청에는 그래프 이미지가 없으므로 그래프 좌표를 새로 판독하지 않는다. 본문·표의 수치와 정성적인 그림 언급만 사용한다."}\n- ${stage}`;
+    return `통계 추출 규칙 v2:\n- mean에는 원문·표·범례가 평균이라고 명시한 값만 쓴다. 중앙값은 median, 배수 변화는 fold_change와 value, 백분율은 percent와 value, 범위는 range_min/range_max에 분리한다. 통계 유형이 불명확하면 unknown이다.\n- 2.6-fold decrease는 value=2.6, comparison_direction=decrease로 기록한다. 임의로 역수나 평균을 계산하지 않는다. 비교 기준을 comparison_reference에 원문대로 적는다.\n- 상자그림은 범례에서 중앙선·상자·수염의 정의를 확인하고 median/q1/q3/whisker_low/whisker_high를 별도 기록한다. 수염을 min/max로 간주하거나 SD/SE로 변환하지 않는다.\n- ± 기호만으로 평균·SD·SE 정의를 확정하지 않는다. 해당 표의 표제·각주 또는 그 표에 적용되는 Methods의 정의를 짧은 원문으로 evidence_sources.source_text에 남긴다. 다른 그림의 SD/SE 설명을 해당 표에 가져오지 않는다. 산포 종류가 미정의이면 sd/se는 비우고 원문 ± 수치는 source_text에 보존하며 requires_manual_review=true로 표시한다.\n- 없는 수치, SD, SE, n을 만들지 말고 빈 문자열로 둔다. 0은 유효한 값이다. n과 유의성만 확인한 경우 수치 판독 성공이 아니다.\n- graph_reading_status=numerical은 그래프에서 실제 결과값을 읽은 경우에만 사용한다. 정성·유의성만 읽으면 qualitative_only, 수치 판독이 불가능하면 unreadable이다. 추정 수치에는 graph_uncertainty, graph_details의 축 단위·선형/로그·패널·한계를 적는다.\n- evidence_sources는 [{source_type:'text|table|graph',source_page:'',figure_table:'',source_text:'짧은 원문 근거',endpoint:'',duration_value:'',comparison_reference:'',significance:'',value:'',median:''}] 형식으로 근거를 분리한다. 본문과 그림이 다르면 양쪽을 보존하고 evidence_conflict=true와 conflict_details에 차이를 적는다. 모델 판단을 검증 완료로 표시하지 않는다.\n- ${withImages ? "제공된 이미지의 축·범례가 식별되는 경우에만 수치를 판독한다. 불명확하면 값은 비워 둔다." : "이번 요청에는 그래프 이미지가 없으므로 그래프 좌표를 새로 판독하지 않는다. 본문·표의 수치와 정성적인 그림 언급만 사용한다."}\n- ${stage}`;
   }
   return {
     VERSION,
+    RULES_REVISION,
     rowSchema,
     promptInstructions,
     normalizeRow,

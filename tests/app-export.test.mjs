@@ -68,7 +68,7 @@ function harness(workspace) {
   vm.runInContext(reviewLinksSource, context);
   vm.runInContext(
     appSource.slice(0, appSource.indexOf(marker)) +
-      "\n globalThis.__app = {S,hydrate,tables,exportCsv,spCols,casInfo,captureDomesticReference,photoFig,vendorCard,speciesCard,prodTable,kosisTable,ghsCard,koshaCard,tabTox,tabExp,tabSrc,externalLookupCard,periodRows,reviewStudyCell,reviewLinkCard,graphStageNote,statisticCell,figLabels};\n}",
+      "\n globalThis.__app = {S,hydrate,tables,exportCsv,exportJson,spCols,casInfo,captureDomesticReference,photoFig,vendorCard,speciesCard,prodTable,kosisTable,ghsCard,koshaCard,tabTox,tabExp,tabSrc,externalLookupCard,periodRows,reviewStudyCell,reviewLinkCard,graphStageNote,statisticCell,figLabels};\n}",
     context,
   );
   const app = context.__app;
@@ -184,6 +184,123 @@ test("Results serialize combined toxicant IDs identically for Excel cells and CS
     "T1",
     "T2",
   ]);
+});
+
+test("JSON applies current statistical review rules consistently with CSV and Excel while preserving the restoration workspace", async () => {
+  const workspace = minimalWorkspace();
+  const base = {
+    toxicant_id: "T1",
+    organism_id: "O1",
+    statistic_type: "mean",
+    value_source: "table",
+    figure_table: "Table 1",
+    requires_manual_review: false,
+    statistics_schema_version: 2,
+  };
+  workspace.rows["test-paper"] = [
+    {
+      ...base,
+      endpoint: "Undefined SD",
+      mean: "2.3",
+      sd: "0.4",
+      source_text: "Example index 2.3 ± 0.4",
+      evidence_sources: [
+        {
+          source_type: "graph",
+          figure_table: "Figure 2",
+          source_text: "Values are mean ± SD.",
+        },
+      ],
+    },
+    {
+      ...base,
+      endpoint: "Undefined SE",
+      mean: "3.1",
+      se: "0.2",
+      source_text: "Second index 3.1 ± 0.2",
+    },
+    {
+      ...base,
+      endpoint: "Defined SD",
+      mean: "4.8",
+      sd: "0.6",
+      source_text: "Third index 4.8 ± 0.6",
+      evidence_sources: [
+        {
+          source_type: "table",
+          figure_table: "Table 1",
+          source_text: "Values are mean ± SD.",
+        },
+      ],
+    },
+    {
+      ...base,
+      endpoint: "Reported zero",
+      mean: 0,
+      source_text: "Mean response was zero.",
+    },
+  ];
+  const before = structuredClone(workspace);
+  const app = harness(workspace);
+  const runtimeBefore = JSON.stringify(allRows(app));
+  const excelResults = app.tables(allRows(app)).Results;
+  await app.exportJson();
+  await app.exportCsv();
+  const json = JSON.parse(
+    app.downloads.find((file) => file.name.endsWith(".json")).data,
+  );
+  const csv = app.downloads.find((file) => file.name.endsWith(".csv")).data
+    .replace(/^\uFEFF/, "")
+    .split("\r\n")
+    .map((line) =>
+      Array.from(line.matchAll(/(?:^|,)"((?:[^"]|"")*)"/g), (match) =>
+        match[1].replace(/""/g, '"'),
+      ),
+    );
+  const results = json.papers[0].results;
+  assert.equal(json.format_version, 2);
+  assert.equal(results.length, 4);
+  assert.deepEqual(
+    results.map((row) => row.requires_manual_review),
+    [true, true, false, false],
+  );
+  assert.deepEqual(results[0].dispersion_unconfirmed_fields, ["sd"]);
+  assert.deepEqual(results[1].dispersion_unconfirmed_fields, ["se"]);
+  assert.deepEqual(results[2].dispersion_unconfirmed_fields, []);
+  assert.match(results[0].normalization_notes.join(" "), /SD 정의/);
+  assert.match(results[1].normalization_notes.join(" "), /SE 정의/);
+  assert.equal(results[0].sd, "0.4");
+  assert.equal(results[1].se, "0.2");
+  assert.equal(results[3].mean, 0);
+  for (const [index, row] of results.entries()) {
+    assert.equal(row.statistics_rules_revision, "2026-12-29.1");
+    for (const key of [
+      "mean",
+      "sd",
+      "se",
+      "requires_manual_review",
+      "normalization_notes",
+      "statistics_schema_version",
+    ]) {
+      const column = excelResults[0].indexOf(key);
+      assert.ok(column >= 0, `${key} exported in Excel/CSV`);
+      const value =
+        typeof row[key] === "object" ? JSON.stringify(row[key]) : row[key];
+      assert.equal(
+        excelResults[index + 1][column] ?? "",
+        value ?? "",
+        `${key} agrees in JSON and Excel`,
+      );
+      assert.equal(
+        csv[index + 1][column],
+        String(value ?? ""),
+        `${key} agrees in JSON and CSV`,
+      );
+    }
+  }
+  assert.deepEqual(json.workspace, before);
+  assert.deepEqual(workspace, before);
+  assert.equal(JSON.stringify(allRows(app)), runtimeBefore);
 });
 
 test("graph export preserves observation evidence and excludes explicitly hidden endpoints", () => {

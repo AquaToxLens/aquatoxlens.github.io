@@ -92,6 +92,8 @@ async function harness({
   initial = empty(),
   outputs = [],
   figures = false,
+  images = false,
+  graph = false,
   external = false,
   externalResult = {},
 } = {}) {
@@ -104,12 +106,20 @@ async function harness({
   let stored = structuredClone(initial),
     externalResponse = externalResult;
   const requests = [],
+    uploads = [],
     externalRequests = [],
     elements = new Map();
   const element = (id) => {
     if (!elements.has(id))
       elements.set(id, {
-        checked: id === "figs" ? figures : id === "external" ? external : false,
+        checked:
+          id === "figs"
+            ? figures
+            : id === "graph"
+              ? graph
+              : id === "external"
+                ? external
+                : false,
         value: "",
         textContent: "",
         innerHTML: "",
@@ -141,7 +151,15 @@ async function harness({
       save: async (value) => {
         stored = structuredClone(value);
       },
-      assets: {},
+      assets: {
+        upload: async (blob) => {
+          uploads.push(blob);
+          return {
+            id: `image-${uploads.length}`,
+            url: `https://example.org/new-${uploads.length}.png`,
+          };
+        },
+      },
       enrich: async (input) => {
         externalRequests.push(input);
         if (externalResponse instanceof Error) throw externalResponse;
@@ -150,7 +168,7 @@ async function harness({
       createSample: () => {
         const sample = {
           calls: [],
-          limits: async () => ({}),
+          limits: async () => (images ? { images: { maxCount: 4 } } : {}),
           json: async (prompt) => {
             requests.push(prompt);
             assert.ok(outputs.length, "unexpected model call");
@@ -167,6 +185,20 @@ async function harness({
   });
   vm.runInContext("globalThis.window=globalThis;", context);
   for (const module of modules) vm.runInContext(module, context);
+  if (images) {
+    // 선별 응답과 저장 상태를 검증하고 PDF 영역 검출 자체는 별도 테스트에 맡깁니다.
+    context.FishFigures = {
+      ...context.FishFigures,
+      analyzePage: async () => ({}),
+      resolveRegion: () => ({
+        box: [0, 0, 1, 1],
+        crop_status: "pdf_image_region",
+        region_method: "synthetic fixture",
+        reason: "fixture boundary",
+      }),
+    };
+    context.pdfjsLib = {};
+  }
   const marker = "  /* ---------- 이벤트 ---------- */";
   assert.ok(source.includes(marker));
   // 실제 라이프사이클·저장·상태 함수를 실행하고 브라우저/PDF 렌더링만 대체합니다.
@@ -176,6 +208,7 @@ async function harness({
     readPdf=async()=>({pdf:{},doi:'10.0000/lifecycle',lineNumbers:false,pages:['Source methods. '.repeat(30)],text:'Source methods. '.repeat(30)});
     fileHash=async()=> '${HASH}'; render=()=>{}; renderSheet=()=>{};
     pageImage=async()=>new Blob(['mock image']);
+    ${images ? "renderPage=async()=>({width:1200,height:1600,toBlob(fn){fn(new Blob(['mock figure']));}});cropCanvas=canvas=>canvas;" : ""}
     step=(list,i,cls,text)=>{list[i].cls=cls;if(text)list[i].t=text;};
     globalThis.__app={S,hydrate,extract,redoFigs,figTables,enrichPaper,stageNotices,validatePaperData,validateWorkspaceImport,importJson,tableHtml};
     globalThis.__setFigureTask=fn=>{figTables=fn;};
@@ -192,6 +225,7 @@ async function harness({
   return {
     app,
     requests,
+    uploads,
     externalRequests,
     stored: () => structuredClone(stored),
     setExternal: (value) => {
@@ -201,6 +235,186 @@ async function harness({
     message: () => element("upmsg").textContent,
   };
 }
+
+test("figure label variants preserve selections and reasoned exclusions without merging supplementary or panel labels", async () => {
+  const h = await harness({ images: true, graph: true });
+  let calls = 0;
+  const result = await h.app.figTables(
+    {
+      limits: async () => ({ images: { maxCount: 4 } }),
+      json: async () => {
+        calls++;
+        return {
+          figures: [
+            { label: "Fig. S1", keep: false, reason: "선별 기준 밖의 방법 도식" },
+            { label: "Fig. 1", keep: true, reason: "핵심 독성 결과" },
+            { label: "Fig. 1A", keep: false, reason: "별도로 나열된 중복 표시" },
+          ],
+        };
+      },
+    },
+    { pdf: {}, pages: ["Source"] },
+    ["Figure 1", "Figure S1", "Figure 1A"].map((label) => ({ label, page: 1 })),
+    [],
+    [],
+    new AbortController().signal,
+  );
+  assert.equal(calls, 1);
+  assert.equal(h.uploads.length, 1);
+  assert.equal(result.figimgs[0].label, "Figure 1");
+  assert.equal(result.figimgs[0].keep, true);
+  assert.equal(result.figimgs[0].id, "image-1");
+  assert.equal(result.figimgs[1].keep, false);
+  assert.equal(result.figimgs[1].reason, "선별 기준 밖의 방법 도식");
+  assert.equal(result.figimgs[2].keep, false);
+  assert.equal(result.figimgs[2].reason, "별도로 나열된 중복 표시");
+  assert.ok(result.figimgs.every((entry) => !entry.reason.startsWith("처리 실패:")));
+});
+
+test("missing or malformed figure decisions fail explicitly while valid siblings still save", async () => {
+  const invalidEntries = [
+    [],
+    [null],
+    [{ label: "Fig. S1", keep: false, reason: "다른 그림" }],
+    [{ label: "Fig. 1A", keep: false, reason: "다른 패널" }],
+    [{ label: "Fig. 1", reason: "저장 여부 없음" }],
+    [{ label: "Fig. 1", keep: "false", reason: "문자열은 판정 아님" }],
+    [{ label: "Fig. 1", keep: null, reason: "이미지 판독 불가" }],
+    [{ label: "Fig. 1", keep: false, reason: "" }],
+    [{ label: "Fig. 1", keep: true, reason: "   " }],
+    [{ label: "Fig. 1", keep: false, reason: {} }],
+    [
+      { label: "Fig. 1", keep: true, reason: "첫 판정" },
+      { label: "Figure 1", keep: false, reason: "충돌한 두 번째 판정" },
+    ],
+  ];
+  for (const entries of invalidEntries) {
+    const h = await harness({ images: true, graph: true });
+    let calls = 0;
+    const stages = [];
+    const result = await h.app.figTables(
+      {
+        limits: async () => ({ images: { maxCount: 4 } }),
+        json: async () => {
+          calls++;
+          return {
+            figures: [
+              ...entries,
+              { label: "Fig. 2", keep: true, reason: "독립된 정상 결과" },
+            ],
+          };
+        },
+      },
+      { pdf: {}, pages: ["Source"] },
+      ["Figure 1", "Figure 2"].map((label) => ({ label, page: 1 })),
+      [],
+      stages,
+      new AbortController().signal,
+    );
+    assert.equal(calls, 1, "invalid decisions must not retry paid calls");
+    assert.equal(result.figimgs.length, 2);
+    assert.match(result.figimgs[0].reason, /^처리 실패:.*그림 선별 응답 오류/);
+    assert.equal(result.figimgs[0].id, undefined);
+    assert.equal(result.figimgs[0].structure, undefined);
+    assert.equal(result.figimgs[1].keep, true);
+    assert.equal(result.figimgs[1].id, "image-1");
+    assert.equal(h.uploads.length, 1);
+    assert.equal(stages[0].cls, "err");
+  }
+  for (const response of [null, {}, { figures: {} }, { figures: "invalid" }]) {
+    const h = await harness({ images: true });
+    const result = await h.app.figTables(
+      {
+        limits: async () => ({ images: { maxCount: 4 } }),
+        json: async () => response,
+      },
+      { pdf: {}, pages: ["Source"] },
+      [{ label: "Fig. 1", page: 1 }],
+      [],
+      [],
+      new AbortController().signal,
+    );
+    assert.match(result.figimgs[0].reason, /figures 목록이 없습니다/);
+    assert.equal(h.uploads.length, 0);
+  }
+});
+
+test("an unexplained figure exclusion makes extraction partial without changing successful result rows", async () => {
+  const ov = overview();
+  ov.figures = [{ label: "Figure 1", page: 1, caption: "Main result" }];
+  const h = await harness({
+    figures: true,
+    images: true,
+    graph: true,
+    outputs: [
+      ov,
+      { columns: ["endpoint", "value"], rows: [["Survival", 0]] },
+      { figures: [{ label: "Fig. 1", keep: false, reason: "" }] },
+    ],
+  });
+  assert.equal(await h.app.extract(), "partial");
+  const w = h.stored(),
+    id = Object.keys(w.papers)[0];
+  assert.equal(w.rows[id].length, 1);
+  assert.equal(w.rows[id][0].value, 0);
+  assert.equal(w.data[id].meta.status, "partial");
+  assert.deepEqual(w.data[id].meta.failed_sections, ["figures_tables"]);
+  assert.match(w.data[id].figimgs[0].reason, /선택 또는 제외 근거가 없습니다/);
+  assert.equal(h.requests.length, 3);
+});
+
+test("malformed figure decisions on redo retain previous verified images and result rows", async () => {
+  const initial = oldWorkspace();
+  initial.data[ID].meta.prompt_version = "original-body-prompt";
+  initial.data[ID].meta.context_mode = "full-text";
+  initial.data[ID].meta.figure_api_calls = [
+    {
+      prompt_version: "previous-figure-prompt",
+      context_mode: "previous-figure-pages",
+      run_started_at: "2026-12-20T00:00:00Z",
+      status: "completed",
+    },
+  ];
+  const h = await harness({
+    initial,
+    images: true,
+    outputs: [
+      {
+        figures: [
+          { label: "Figure 1", keep: false, reason: "" },
+          { label: "Figure 2", keep: true, reason: "핵심 결과" },
+        ],
+      },
+      { columns: ["Value"], rows: [["1"]] },
+      { columns: ["Value"], rows: [["2"]] },
+    ],
+  });
+  await h.app.redoFigs(ID);
+  const after = h.stored().data[ID];
+  assert.deepEqual(after.figimgs[0], initial.data[ID].figimgs[0]);
+  assert.equal(after.figimgs[1].url, "https://example.org/new-1.png");
+  assert.deepEqual(h.stored().rows, initial.rows);
+  assert.equal(after.meta.status, "partial");
+  assert.deepEqual(after.meta.failed_sections, ["figures_tables"]);
+  assert.equal(after.meta.figure_retry_failures.length, 1);
+  assert.equal(after.meta.figure_retry_failures[0].retained_previous, true);
+  assert.equal(after.meta.figure_retry_failures[0].label, "Fig. 1");
+  assert.equal(after.meta.prompt_version, "original-body-prompt");
+  assert.equal(after.meta.context_mode, "full-text");
+  assert.equal(after.meta.figure_prompt_version, "fish-openai-v6.2");
+  assert.equal(after.meta.figure_context_mode, "figure-pages");
+  assert.equal(after.meta.figure_api_calls.length, 4);
+  assert.deepEqual(
+    after.meta.figure_api_calls[0],
+    initial.data[ID].meta.figure_api_calls[0],
+  );
+  for (const call of after.meta.figure_api_calls.slice(1)) {
+    assert.equal(call.prompt_version, "fish-openai-v6.2");
+    assert.equal(call.context_mode, "figure-pages");
+    assert.ok(Number.isFinite(Date.parse(call.run_started_at)));
+  }
+  assert.equal(h.requests.length, 3);
+});
 
 test("malformed table responses fail the whole table instead of silently dropping rows or columns", async () => {
   const h = await harness();

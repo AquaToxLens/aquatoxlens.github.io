@@ -1,5 +1,5 @@
 {
-  const PROMPT_VERSION = "fish-openai-v6.1";
+  const PROMPT_VERSION = "fish-openai-v6.2";
   const $ = (id) => document.getElementById(id);
   const esc = (v) =>
     String(v ?? "").replace(
@@ -997,8 +997,39 @@ Figures: ${JSON.stringify(figs.map((f) => ({ label: f.label, caption: f.caption 
 ${cropLabels.length ? `Additional images are enlarged PDF image regions, in this order: ${JSON.stringify(cropLabels)}. Use these for graph reading; box coordinates always refer to the FIRST page image.` : ""}
 ${boxOnly ? "These figures were already selected. Locate them." : `Select figures using these research criteria (Korean): ${figRule()}. Give keep and a brief reason in Korean.`}
 For each graphic on this page, give box=[left,top,right,bottom] in normalized page coordinates. Include ALL panels, axes, labels and legends; exclude caption/body text. Use null if not visible. Never exclude an edge panel to make a tighter crop.
-Return JSON {"figures":[{"label":"Fig. 1","keep":true,"reason":"","box":null}]}.
+Return exactly one entry for every listed figure, reusing its exact label. Give a nonempty reason for either selection or exclusion. A missing entry is not an exclusion. If you cannot assess a figure, return keep:null and explain the failure instead of claiming it does not meet the criteria.
+Return JSON {"figures":[{"label":"exact label from the list","keep":true,"reason":"brief reason in Korean","box":null}]}.
 ${!boxOnly && $("graph").checked ? FishFigures.structurePrompt() : "Do not digitize graph values; graph reading is disabled."}`;
+  }
+  function figureDecision(output, label) {
+    // Fig./Figure와 공백만 정규화합니다. S1/1, 1A/1은 다른 그림입니다.
+    const key = (value) =>
+      typeof value === "string"
+        ? value
+            .trim()
+            .replace(/^(?:figure|fig)\.?\s*/i, "")
+            .replace(/\s+/g, "")
+            .toLowerCase()
+        : "";
+    const invalid = (detail) => {
+      throw new Error(`${label} 그림 선별 응답 오류: ${detail}`);
+    };
+    if (!Array.isArray(output?.figures)) invalid("figures 목록이 없습니다.");
+    const matches = output.figures.filter(
+      (item) => item && typeof item === "object" && key(item.label) === key(label),
+    );
+    if (matches.length !== 1)
+      invalid(
+        matches.length
+          ? "동일 그림의 판정이 중복되었습니다."
+          : "그림의 판정이 누락되었습니다.",
+      );
+    const decision = matches[0];
+    if (typeof decision.keep !== "boolean")
+      invalid("저장 여부가 true/false로 판정되지 않았습니다.");
+    if (typeof decision.reason !== "string" || !decision.reason.trim())
+      invalid("선택 또는 제외 근거가 없습니다.");
+    return decision;
   }
   function promptTable(doc, tb, withImg) {
     const ps = [+tb.page, +tb.page + 1].filter(
@@ -1082,8 +1113,20 @@ ${ps.map((p) => `=== Page ${p} ===\n${doc.pages[p - 1]}`).join("\n\n")}`;
             images: imageBlobs,
           });
           for (const f of fs) {
-            const a =
-              (out.figures || []).find((x) => x.label === f.label) || {};
+            let a;
+            try {
+              a = figureDecision(out, f.label);
+            } catch (e) {
+              // 빠진 응답을 keep:false로 바꾸지 않습니다. 같은 쪽의 정상 판정은 보존합니다.
+              figimgs.push({
+                label: f.label,
+                caption: f.caption || "",
+                page: p,
+                keep: false,
+                reason: "처리 실패: " + errMsg(e),
+              });
+              continue;
+            }
             const rec = {
               label: f.label,
               caption: f.caption || "",
@@ -1165,11 +1208,12 @@ ${ps.map((p) => `=== Page ${p} ===\n${doc.pages[p - 1]}`).join("\n\n")}`;
         done += fs.length;
         step(st, fi, "run", `Figure 선별·저장 (${done}/${figures.length})`);
       }
+      const failedFigures = figimgs.some((f) => /^처리 실패:/.test(f.reason));
       step(
         st,
         fi,
-        "done",
-        `Figure ${figimgs.filter((f) => f.id).length}개 저장 / ${figures.length}개 중`,
+        failedFigures ? "err" : "done",
+        `Figure ${figimgs.filter((f) => f.id).length}개 저장 / ${figures.length}개 중${failedFigures ? " · 일부 처리 실패" : ""}`,
       );
     }
     /* Graphical abstract (12.11-3): PDF 안에 있을 때만 잘라 저장. 없으면 화면에 띄우지 않음 */
@@ -2448,6 +2492,11 @@ ${doc.text}`;
       return;
     }
     const sample = FishRuntime.createSample();
+    const figureRun = {
+      prompt_version: PROMPT_VERSION,
+      context_mode: "figure-pages",
+      started_at: new Date().toISOString(),
+    };
 
     S.busy = true;
     setExtractionStatus("running");
@@ -2494,11 +2543,13 @@ ${doc.text}`;
           status: partial ? "partial" : "complete",
           failed_sections: [...new Set(failedSections)],
           figure_version: FishFigures.VERSION,
+          figure_prompt_version: figureRun.prompt_version,
+          figure_context_mode: figureRun.context_mode,
           figure_graph_reading: $("graph").checked,
           figure_retry_failures: merged.failures,
           figure_api_calls: [
             ...(d.meta?.figure_api_calls || []),
-            ...sample.calls,
+            ...FishExtraction.callsForRun(sample.calls, figureRun),
           ],
         },
       };
@@ -5495,7 +5546,8 @@ ${doc.text}`;
             ...(isRev(d)
               ? { review_link_audit: FishReviewLinks.audit(d, rows) }
               : {}),
-            results: rows,
+            // 분석용 결과는 Excel·CSV와 같은 검토 규칙을 적용하고, 복원용 workspace는 원본을 유지합니다.
+            results: FishStatistics.normalizeRows(rows),
           })),
         },
         null,

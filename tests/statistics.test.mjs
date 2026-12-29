@@ -186,6 +186,62 @@ test("zero means and boxplot quartiles remain valid without invented deviations"
   assert.match(stats.formatValue(box), /중앙값: 0.*Q1 0, Q3 0\.4/);
 });
 
+test("undefined plus-minus table spread stays intact but is not displayed as confirmed SD", () => {
+  const raw = {
+    statistic_type: "mean",
+    mean: "2.3",
+    sd: "0.4",
+    value_source: "table",
+    figure_table: "Table 1",
+    source_text: "Example index 2.3 ± 0.4",
+  };
+  const before = structuredClone(raw);
+  const row = stats.normalizeRow(raw);
+  assert.equal(row.sd, "0.4");
+  assert.equal(row.mean, "2.3");
+  assert.equal(row.source_text, raw.source_text);
+  assert.equal(row.requires_manual_review, true);
+  assert.deepEqual(plain(row.dispersion_unconfirmed_fields), ["sd"]);
+  assert.match(row.normalization_notes.join(" "), /SD 정의.*확인되지 않음/);
+  assert.match(stats.formatValue(row), /산포 0\.4 \(SD 여부 미확인\)/);
+  assert.equal(
+    stats.exportValues(row)[stats.exportColumns.indexOf("requires_manual_review")],
+    true,
+  );
+  assert.deepEqual(plain(stats.normalizeRow(row)), plain(row));
+  assert.deepEqual(raw, before);
+});
+
+test("a matching table definition supports SD or SE without borrowing another figure caption", () => {
+  for (const [key, definition] of [
+    ["sd", "Values are mean ± standard deviation."],
+    ["se", "Values are mean ± S.E.M."],
+  ]) {
+    const raw = {
+      statistic_type: "mean",
+      mean: "2.3",
+      [key]: "0.4",
+      value_source: "table",
+      figure_table: "Table 1",
+      source_text: "Example index 2.3 ± 0.4",
+      evidence_sources: [{ figure_table: "Table 1", source_text: definition }],
+    };
+    const supported = stats.normalizeRow(raw);
+    assert.equal(supported.requires_manual_review, false, key);
+    assert.deepEqual(plain(supported.dispersion_unconfirmed_fields), [], key);
+    const otherFigure = stats.normalizeRow({
+      ...raw,
+      evidence_sources: [{ figure_table: "Figure 2", source_text: definition }],
+    });
+    assert.equal(otherFigure.requires_manual_review, true, key);
+    assert.deepEqual(plain(otherFigure.dispersion_unconfirmed_fields), [key]);
+  }
+  const prompt = stats.promptInstructions();
+  assert.match(prompt, /± 기호만으로 평균·SD·SE 정의를 확정하지 않는다/);
+  assert.match(prompt, /산포 종류가 미정의이면 sd\/se는 비우고/);
+  assert.match(prompt, /다른 그림의 SD\/SE 설명을 해당 표에 가져오지 않는다/);
+});
+
 test("sample size and significance alone never count as graph numerical extraction", () => {
   const row = stats.normalizeRow({
     mean: "",

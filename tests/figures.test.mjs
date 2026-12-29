@@ -276,6 +276,58 @@ test("별도 이미지로 구성된 패널도 공개 그리기 경계가 모두 
   assert.ok(result.box[0] < 80 / 600 && result.box[2] > 480 / 600);
 });
 
+test("캡션 가까운 하단 이미지보다 위쪽 이미지·벡터 패널을 포함한 전체 영역을 보존한다", async () => {
+  // 합성 그림: 위쪽 A는 이미지, B/C는 벡터, 아래 D만 캡션에 가까운 이미지입니다.
+  const layout = await graphicsLayout(
+    ops(
+      ["save"],
+      ["transform", [120, 0, 0, 100, 80, 560]],
+      ["paintImageXObject", ["upper-A", 240, 200]],
+      ["restore"],
+      ...vectorRect(240, 560, 100, 100),
+      ...vectorRect(400, 560, 100, 100),
+      ["save"],
+      ["transform", [420, 0, 0, 220, 80, 300]],
+      ["paintImageXObject", ["lower-D", 840, 440]],
+      ["restore"],
+    ),
+    [textItem("Fig. 1. Four synthetic panels A to D.", 75, 280, 450)],
+  );
+  const original = JSON.stringify(layout);
+  const modelBox = [0.12, 0.16, 0.85, 0.63];
+  for (const options of [{ label: "Fig. 1", modelBox }, { label: "Fig. 1" }]) {
+    const region = figures.resolveRegion(layout, options);
+    assert.equal(region.crop_status, "pdf_graphics_region");
+    assert.equal(region.region_method, "graphics_band_caption");
+    assert.equal(region.geometry_evidence.painted_marks, 4);
+    assert.equal(region.geometry_evidence.vector_marks, 2);
+    assert.ok(region.box[1] < 140 / 800, "위쪽 A/B/C 패널을 잘라내지 않는다");
+    assert.ok(region.box[3] > 500 / 800, "하단 D 패널도 함께 보존한다");
+    assert.ok(region.box[3] < 512 / 800, "캡션 본문과 분리한다");
+    assert.equal(
+      region.image_id,
+      null,
+      "D 객체만을 전체 그림으로 표시하지 않는다",
+    );
+    assert.equal(region.needs_review, true);
+  }
+  assert.deepEqual(
+    plain(figures.promptHints(layout, [{ label: "Fig. 1" }]))[0].pdf_image_box,
+    plain(figures.resolveRegion(layout, { label: "Fig. 1" }).box).map(
+      (n) => +n.toFixed(5),
+    ),
+  );
+  assert.equal(JSON.stringify(layout), original);
+
+  // 같은 도형이어도 중간에 다른 캡션이 있으면 별개의 그림으로 남겨야 합니다.
+  const separated = structuredClone(plain(layout));
+  separated.captions[0].label = "Fig. 2";
+  separated.captions.push(caption("Fig. 1", [0.12, 0.33, 0.85, 0.35]));
+  const lower = figures.resolveRegion(separated, { label: "Fig. 2", modelBox });
+  assert.equal(lower.crop_status, "pdf_image_region");
+  closeBox(lower.box, separated.images[1].box);
+});
+
 test("벡터 경로는 변환·클립·곡선 제어점을 보존하고 그리지 않은 클립 상자는 제외한다", () => {
   const result = figures.graphicsFromOperators(
     ops(
