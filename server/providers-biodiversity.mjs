@@ -29,9 +29,24 @@ export function parseSpeciesName(value) {
     : null;
 }
 
-// 괄호·쉼표·공백 차이만 허용합니다. 저자 약칭이나 연도 차이는 추측으로 맞추지 않습니다.
+// 기본 비교에서는 괄호·쉼표·공백 차이만 허용합니다.
 const authorityKey = (value) =>
   nameKey(value).replace(/[(),\s]/g, "");
+
+function authorityMatchBasis(reported, actual, soleExactCandidate) {
+  if (!reported || !actual) return "";
+  if (authorityKey(reported) === authorityKey(actual))
+    return "exact authority; punctuation and whitespace normalized";
+  if (!soleExactCandidate) return "";
+  const unwrapped = (value) => String(value).trim().replace(/^\((.*)\)$/, "$1");
+  // 원문이 단일 성·연도만 적고 DB가 앞에 점이 붙은 이니셜만 추가한 경우에 한정합니다.
+  // 원문에도 이니셜이 있거나 저자가 여럿이면 이를 제거해서 맞추지 않습니다.
+  const source = unwrapped(reported).match(/^([A-Z][A-Za-z'’-]+),?\s*([12]\d{3}[a-z]?)$/);
+  const provider = unwrapped(actual).match(/^(?:[A-Z]\.\s*){1,4}([A-Z][A-Za-z'’-]+),?\s*([12]\d{3}[a-z]?)$/);
+  return source && provider && nameKey(source[1]) === nameKey(provider[1]) && source[2] === provider[2]
+    ? "reported initials omitted; same surname and year"
+    : "";
+}
 
 function checkGbif(payload, key, worms, reportedAuthority) {
   const usage = payload?.usage,
@@ -41,12 +56,14 @@ function checkGbif(payload, key, worms, reportedAuthority) {
     return { status: "notfound" };
   const exact =
     nameKey(usage.canonicalName) === key && diagnostics?.matchType === "EXACT";
-  const alternatives = list(diagnostics?.alternatives).filter(
+  const exactAlternatives = list(diagnostics?.alternatives).filter(
     (row) =>
       nameKey(row.usage?.canonicalName) === key &&
       row.diagnostics?.matchType === "EXACT" &&
-      Number(row.diagnostics?.confidence) >= Number(diagnostics.confidence) &&
       (row.acceptedUsage || row.usage)?.key !== accepted.key,
+  );
+  const alternatives = exactAlternatives.filter(
+    (row) => Number(row.diagnostics?.confidence) >= Number(diagnostics.confidence),
   );
   const authorityVerified =
     worms?.authority &&
@@ -54,9 +71,10 @@ function checkGbif(payload, key, worms, reportedAuthority) {
     !alternatives.some(
       (row) => nameKey(row.usage?.authorship) === nameKey(worms.authority),
     );
-  const authorityConflict =
-    reportedAuthority &&
-    authorityKey(usage.authorship) !== authorityKey(reportedAuthority);
+  const authorityBasis = reportedAuthority
+    ? authorityMatchBasis(reportedAuthority, usage.authorship, exact && !exactAlternatives.length)
+    : "";
+  const authorityConflict = reportedAuthority && !authorityBasis;
   const conflict =
     worms?.valid_name &&
     nameKey(accepted.canonicalName) !== nameKey(worms.valid_name);
@@ -82,6 +100,7 @@ function checkGbif(payload, key, worms, reportedAuthority) {
     scientific_name: usage.canonicalName,
     accepted_scientific_name: accepted.canonicalName,
     authority: usage.authorship || "",
+    ...(reportedAuthority ? { authority_match_basis: authorityBasis } : {}),
     rank: usage.rank,
     match_type: "EXACT",
     confidence: diagnostics.confidence,
@@ -166,9 +185,13 @@ export async function lookupSpecies(name, lookup, env, signal) {
     reported_authority: reportedAuthority,
   };
   const worms = { ...wormsResponse, ...provenance };
+  const wormsAuthorityBasis = reportedAuthority && worms.status === "ok"
+    ? authorityMatchBasis(reportedAuthority, worms.raw?.authority, true)
+    : "";
+  if (wormsAuthorityBasis) worms.authority_match_basis = wormsAuthorityBasis;
   if (
     reportedAuthority && worms.status === "ok" &&
-    authorityKey(worms.raw?.authority) !== authorityKey(reportedAuthority)
+    !wormsAuthorityBasis
   ) {
     worms.status = "ambiguous";
     worms.reason = "논문에 보고된 명명자·연도와 WoRMS의 명명자가 일치하지 않습니다.";
@@ -247,6 +270,10 @@ export async function lookupSpecies(name, lookup, env, signal) {
   );
   if (reportedAuthority) {
     data.authority_match_status = authorityAllowed ? "matched" : "unverified";
+    if (authorityAllowed)
+      data.authority_match_evidence = [worms, gbif]
+        .filter((record) => record.status === "ok" && record.authority_match_basis)
+        .map((record) => ({ provider: record.provider, match_basis: record.authority_match_basis }));
     if (!authorityAllowed) {
       data.status = worms.status === "ambiguous" || gbif.status === "ambiguous"
         ? "ambiguous" : worms.status;

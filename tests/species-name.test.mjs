@@ -71,6 +71,55 @@ test("matching authority enriches by canonical name while preserving input and o
   assert.equal(species.gbif.occurrence.records, 0);
 });
 
+test("068 source surname and year allow only omitted initials on sole exact provider records", async () => {
+  const f = fixture({
+    worms: [wormsRow("A. A. Gould, 1850", 140482)],
+    gbif: gbifUsage("A.Gould, 1850", 2285681),
+  });
+  const data = input(reported), before = structuredClone(data);
+  const out = await f.enrich(data), species = resultSpecies(out);
+  assert.deepEqual(data, before);
+  assert.equal(species.status, "ok");
+  assert.equal(species.reported_authority, "(Gould, 1850)");
+  assert.equal(species.worms.aphia_id, 140482);
+  assert.equal(species.gbif.taxon_key, 2285681);
+  assert.deepEqual(species.authority_match_evidence, [
+    { provider: "WoRMS", match_basis: "reported initials omitted; same surname and year" },
+    { provider: "GBIF", match_basis: "reported initials omitted; same surname and year" },
+  ]);
+  assert.equal(f.references[0].query, name);
+});
+
+test("omitted-initial matching does not ignore reported initials, surname, year, full names or multiple authors", async () => {
+  for (const [sourceAuthority, providerAuthority] of [
+    ["A. Gould, 1850", "A. A. Gould, 1850"],
+    ["A. Gould, 1850", "B. Gould, 1850"],
+    ["Gould, 1850", "A. Smith, 1850"],
+    ["Gould, 1850", "A. Gould, 1851"],
+    ["Gould, 1850", "A. Gould, 1850a"],
+    ["Gould, 1850", "Augustus Gould, 1850"],
+    ["Gould, 1850", "A. Gould & Smith, 1850"],
+  ]) {
+    const original = `${name} (${sourceAuthority})`;
+    const f = fixture({ worms: [wormsRow(providerAuthority)], gbif: gbifUsage(providerAuthority) });
+    const species = resultSpecies(await f.enrich(input(original)), original);
+    assert.equal(species.status, "ambiguous", `${sourceAuthority} vs ${providerAuthority}`);
+    assert.equal(f.references.length, 0);
+  }
+});
+
+test("omitted initials cannot disambiguate either provider's multiple exact candidates", async () => {
+  for (const options of [
+    { worms: [wormsRow("A. Gould, 1850"), wormsRow("B. Gould, 1850", 999)], gbif: gbifUsage("A.Gould, 1850") },
+    { worms: [wormsRow("A. Gould, 1850")], gbif: gbifUsage("A.Gould, 1850"), alternatives: [{ usage: gbifUsage("B. Gould, 1850", 999), diagnostics: { matchType: "EXACT", confidence: 90 } }] },
+  ]) {
+    const f = fixture(options), species = resultSpecies(await f.enrich(input(reported)));
+    assert.equal(species.status, "ambiguous");
+    assert.equal(species.authority_match_status, "unverified");
+    assert.equal(f.references.length, 0);
+  }
+});
+
 test("missing or conflicting provider authorship cannot silently attach reference or occurrence data", async () => {
   for (const options of [
     { worms: [wormsRow("Smith, 1850")] },
