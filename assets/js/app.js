@@ -1016,7 +1016,8 @@ ${!boxOnly && $("graph").checked ? FishFigures.structurePrompt() : "Do not digit
     };
     if (!Array.isArray(output?.figures)) invalid("figures 목록이 없습니다.");
     const matches = output.figures.filter(
-      (item) => item && typeof item === "object" && key(item.label) === key(label),
+      (item) =>
+        item && typeof item === "object" && key(item.label) === key(label),
     );
     if (matches.length !== 1)
       invalid(
@@ -3118,8 +3119,9 @@ ${doc.text}`;
       return `<div class="card from-paper"><h3>Figures ${SB}</h3>${all.map((f) => `<div>${esc(f.label)} ${loc(f.page)} — ${esc(f.caption)}</div>`).join("") || "<p class='note'>없음</p>"}<p class="note2">이 논문은 그림을 저장하기 전에 추출했습니다. 위에서 이 논문의 PDF를 고르고 <b>그림·표 다시 추출</b>을 누르면 기준에 맞는 그림을 잘라 저장합니다.</p></div>`;
     const kept = fi.filter((f) => f.keep && figUrl(f)),
       out = fi.filter((f) => !(f.keep && figUrl(f)));
+    const gallery = FishFigures.displayGroups(kept);
     return `<div class="card from-paper"><h3>Figures · 저장 ${kept.length}개 / 전체 ${fi.length}개 ${SB}</h3>
-  ${kept.length ? `<div class="gal">${kept.map((f) => `<button class="fig" data-fig="${esc(f.label)}"><img src="${esc(figUrl(f))}" alt="${esc(f.label)}" loading="lazy"><span><b>${esc(f.label)}</b> ${loc(f.fig_page || f.page)}</span><small>${esc(capOf(d, f))}</small>${figureStatus(f)}</button>`).join("")}</div>` : `<p class="note2">기준에 맞아 저장한 그림이 없습니다.</p>`}
+  ${kept.length ? `<div class="gal">${gallery.map(({ figure: f, figures: group }) => `<button class="fig" data-fig="${esc(f.label)}"><img src="${esc(figUrl(f))}" alt="${esc(group.map((x) => x.label).join(" · "))}" loading="lazy"><span><b>${esc(group.map((x) => x.label).join(" · "))}</b> ${loc(f.fig_page || f.page)}</span><small>${esc(capOf(d, f))}</small>${figureStatus(f)}${group.length > 1 ? "<small>동일한 원본 페이지를 한 번만 표시합니다.</small>" : ""}</button>`).join("")}</div>` : `<p class="note2">기준에 맞아 저장한 그림이 없습니다.</p>`}
   <p class="note2">각 그림은 04번 탭의 해당 소제목 안에도 크게 표시됩니다.</p>
   ${(d.fig_notes || []).map((n) => `<p class="note2">${esc(n)}</p>`).join("")}
   ${out.length ? `<details style="margin-top:10px"><summary>저장하지 않은 그림 ${out.length}개</summary><table><thead><tr><th>그림</th><th>쪽</th><th>캡션</th><th>판정 이유</th></tr></thead><tbody>${out.map((f) => `<tr><td>${esc(f.label)}</td><td class="num">${esc(f.page)}</td><td>${esc(capOf(d, f))}</td><td>${esc(f.reason)}</td></tr>`).join("")}</tbody></table></details>` : ""}</div>`;

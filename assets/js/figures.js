@@ -7,7 +7,7 @@
 (function (root) {
   "use strict";
 
-  const VERSION = "2026-12-29.1";
+  const VERSION = "2026-12-29.2";
   const IDENTITY = [1, 0, 0, 1, 0, 0];
   const LIMITS = Object.freeze({
     panels: 16,
@@ -156,6 +156,7 @@
       19: "rectangle",
     };
     const marks = [],
+      textPaints = [],
       warnings = [],
       stack = [];
     let state = {
@@ -163,6 +164,20 @@
       lineWidth: 1,
       miter: 10,
       clip: [0, 0, 1, 1],
+      fillAlpha: 1,
+      strokeAlpha: 1,
+      textMatrix: IDENTITY.slice(),
+      fontSize: 0,
+      textX: 0,
+      textY: 0,
+      lineX: 0,
+      lineY: 0,
+      charSpacing: 0,
+      wordSpacing: 0,
+      hScale: 1,
+      leading: 0,
+      rise: 0,
+      textMode: 0,
     };
     let path = null,
       pendingClip = null;
@@ -176,7 +191,15 @@
       if (stack.length) state = stack.pop();
       else warnings.push("PDF 그리기 저장/복원 구조가 맞지 않습니다.");
     };
-    const add = (box, kind, index, padding = 0) => {
+    const intersectClip = (box) => {
+      state.clip = [
+        Math.max(state.clip[0], box[0]),
+        Math.max(state.clip[1], box[1]),
+        Math.min(state.clip[2], box[2]),
+        Math.min(state.clip[3], box[3]),
+      ];
+    };
+    const add = (box, kind, index, padding = 0, details = {}) => {
       if (!box || marks.length >= 50000) {
         warnings.push("그리기 경계가 없거나 처리 한도를 초과했습니다.");
         return;
@@ -189,17 +212,58 @@
         Math.min(expanded[3], state.clip[3]),
       ];
       if (clipped[2] > clipped[0] && clipped[3] > clipped[1])
-        marks.push({ box: clipped, kind, operator_index: index });
+        marks.push({ box: clipped, kind, operator_index: index, ...details });
     };
     const endPath = () => {
-      if (pendingClip)
-        state.clip = [
-          Math.max(state.clip[0], pendingClip[0]),
-          Math.max(state.clip[1], pendingClip[1]),
-          Math.min(state.clip[2], pendingClip[2]),
-          Math.min(state.clip[3], pendingClip[3]),
-        ];
+      if (pendingClip) intersectClip(pendingClip);
       path = pendingClip = null;
+    };
+    const moveText = (x, y) => {
+      state.textX = state.lineX += x;
+      state.textY = state.lineY += y;
+    };
+    // getTextContent에는 Form 경계 밖의 숨은 본문도 들어옵니다. 실제 텍스트
+    // 그리기의 위치/클립을 함께 추적해 캡션 후보에서만 이 숨은 글자를 제거합니다.
+    const paintText = (glyphs) => {
+      const advance =
+        list(glyphs).reduce(
+          (sum, glyph) =>
+            sum +
+            (typeof glyph === "number"
+              ? (-glyph * state.fontSize) / 1000
+              : ((glyph.width || 0) * state.fontSize) / 1000 +
+                state.charSpacing +
+                (glyph.isSpace ? state.wordSpacing : 0)),
+          0,
+        ) * state.hScale;
+      const matrix = multiply(state.matrix, state.textMatrix);
+      const x0 = state.textX,
+        x1 = x0 + advance;
+      const y0 = state.textY + state.rise - Math.abs(state.fontSize) * 0.25;
+      const y1 = state.textY + state.rise + Math.abs(state.fontSize);
+      const box = pointsBox(
+        [
+          [x0, y0],
+          [x0, y1],
+          [x1, y0],
+          [x1, y1],
+        ],
+        matrix,
+        viewport,
+      );
+      if (box && box[2] > box[0] && box[3] > box[1]) {
+        const mode = state.textMode & 3;
+        const visible =
+          ((mode === 0 || mode === 2) && state.fillAlpha > 0) ||
+          ((mode === 1 || mode === 2) && state.strokeAlpha > 0);
+        const clip = state.clip;
+        textPaints.push({
+          box,
+          visible: visible && intersects(box, clip),
+          clip: clip.slice(),
+        });
+      }
+      state.textX += advance;
     };
     for (let i = 0; i < (operators?.fnArray?.length || 0); i++) {
       const name = names.get(operators.fnArray[i]) || operators.fnArray[i];
@@ -212,11 +276,53 @@
         state.lineWidth = Math.abs(Number(args[0]));
       else if (name === "setMiterLimit")
         state.miter = Math.max(1, Number(args[0]));
+      else if (name === "setGState") {
+        for (const [key, value] of args[0] || []) {
+          if (key === "ca") state.fillAlpha = Number(value);
+          if (key === "CA") state.strokeAlpha = Number(value);
+        }
+      } else if (name === "beginText") {
+        state.textMatrix = IDENTITY.slice();
+        state.textX = state.textY = state.lineX = state.lineY = 0;
+      } else if (name === "setFont") state.fontSize = Number(args[1]);
+      else if (name === "setTextMatrix") {
+        state.textMatrix = Array.from(args);
+        state.textX = state.textY = state.lineX = state.lineY = 0;
+      } else if (name === "setCharSpacing") state.charSpacing = Number(args[0]);
+      else if (name === "setWordSpacing") state.wordSpacing = Number(args[0]);
+      else if (name === "setHScale") state.hScale = Number(args[0]) / 100;
+      else if (name === "setLeading") state.leading = -Number(args[0]);
+      else if (name === "setTextRise") state.rise = Number(args[0]);
+      else if (name === "setTextRenderingMode")
+        state.textMode = Number(args[0]);
+      else if (name === "moveText") moveText(Number(args[0]), Number(args[1]));
+      else if (name === "setLeadingMoveText") {
+        state.leading = Number(args[1]);
+        moveText(Number(args[0]), Number(args[1]));
+      } else if (name === "nextLine") moveText(0, state.leading);
+      else if (name === "showText") paintText(args[0]);
       else if (name === "paintFormXObjectBegin" || name === "beginGroup") {
         save();
         const matrix = name === "beginGroup" ? args[0]?.matrix : args[0];
         if (matrix?.length === 6)
           state.matrix = multiply(state.matrix, Array.from(matrix));
+        // Form/투명도 그룹은 전체 PDF를 재사용하더라도 bbox 안쪽만 실제로 보입니다.
+        const bounds = name === "beginGroup" ? args[0]?.bbox : args[1];
+        if (bounds?.length === 4) {
+          const [x0, y0, x1, y1] = bounds;
+          intersectClip(
+            pointsBox(
+              [
+                [x0, y0],
+                [x0, y1],
+                [x1, y0],
+                [x1, y1],
+              ],
+              state.matrix,
+              viewport,
+            ),
+          );
+        }
       } else if (name === "paintFormXObjectEnd" || name === "endGroup")
         restore();
       else if (name === "constructPath") {
@@ -273,17 +379,19 @@
           "closeEOFillStroke",
         ].includes(name)
       ) {
-        const stroke = /stroke/i.test(name);
+        const stroke = /stroke/i.test(name) && state.strokeAlpha > 0;
+        const fill = /fill/i.test(name) && state.fillAlpha > 0;
         const scale = Math.max(
           Math.hypot(state.matrix[0], state.matrix[1]),
           Math.hypot(state.matrix[2], state.matrix[3]),
         );
-        add(
-          path,
-          "vector",
-          i,
-          stroke ? (state.lineWidth * state.miter * scale) / 2 : 0,
-        );
+        if (stroke || fill)
+          add(
+            path,
+            "vector",
+            i,
+            stroke ? (state.lineWidth * state.miter * scale) / 2 : 0,
+          );
         endPath();
       } else if (
         [
@@ -292,20 +400,30 @@
           "paintImageMaskXObject",
         ].includes(name)
       ) {
-        add(
-          pointsBox(
-            [
-              [0, 0],
-              [0, 1],
-              [1, 0],
-              [1, 1],
-            ],
-            state.matrix,
-            viewport,
-          ),
-          "image",
-          i,
-        );
+        if (state.fillAlpha > 0)
+          add(
+            pointsBox(
+              [
+                [0, 0],
+                [0, 1],
+                [1, 0],
+                [1, 1],
+              ],
+              state.matrix,
+              viewport,
+            ),
+            "image",
+            i,
+            0,
+            {
+              image_id: String(
+                args[0]?.width ? `inline-${i}` : args[0] || `mask-${i}`,
+              ),
+              pixel_width: args[0]?.width || args[1] || null,
+              pixel_height: args[0]?.height || args[2] || null,
+              is_mask: name === "paintImageMaskXObject",
+            },
+          );
       } else if (name === "paintImageXObjectRepeat") {
         const positions = args[3] || [];
         for (let j = 0; j + 1 < positions.length; j += 2) {
@@ -317,20 +435,23 @@
             positions[j],
             positions[j + 1],
           ]);
-          add(
-            pointsBox(
-              [
-                [0, 0],
-                [0, 1],
-                [1, 0],
-                [1, 1],
-              ],
-              matrix,
-              viewport,
-            ),
-            "image",
-            i,
-          );
+          if (state.fillAlpha > 0)
+            add(
+              pointsBox(
+                [
+                  [0, 0],
+                  [0, 1],
+                  [1, 0],
+                  [1, 1],
+                ],
+                matrix,
+                viewport,
+              ),
+              "image",
+              i,
+              0,
+              { image_id: `${args[0]}-${j / 2}` },
+            );
         }
       } else if (/^paint.*(?:Image|Shading)|^shadingFill$/.test(String(name))) {
         warnings.push(
@@ -341,75 +462,67 @@
     if (stack.length) warnings.push("닫히지 않은 PDF 그리기 상태가 있습니다.");
     return {
       marks,
+      text_paints: textPaints,
       complete: warnings.length === 0,
       warnings: [...new Set(warnings)],
     };
   }
 
-  /** PDF.js 공개 연산자 목록에서 이미지의 실제 페이지 경계를 얻습니다. */
-  function imageRegionsFromOperators(operators, viewport, OPS = {}) {
-    const names = new Map(
-      Object.entries(OPS).map(([name, value]) => [value, name]),
-    );
-    const images = [],
-      warnings = [],
-      stack = [];
-    let matrix = IDENTITY.slice();
-    const save = () => stack.push(matrix.slice());
-    const restore = () => {
-      matrix = stack.pop() || IDENTITY.slice();
-    };
-    const addImage = (id, local = IDENTITY, dimensions = []) => {
-      const box = transformedBox(multiply(matrix, local), viewport);
-      if (!box || (box[2] - box[0]) * (box[3] - box[1]) < 0.004) return;
-      if ((box[2] - box[0]) * (box[3] - box[1]) > 0.92) return;
-      images.push({
-        id: String(id || `inline-${images.length + 1}`),
-        box,
-        pixel_width: dimensions[0] || null,
-        pixel_height: dimensions[1] || null,
-      });
-    };
-    for (let i = 0; i < (operators?.fnArray?.length || 0); i++) {
-      const name = names.get(operators.fnArray[i]) || operators.fnArray[i];
-      const args = operators.argsArray[i] || [];
-      if (name === "save") save();
-      else if (name === "restore") restore();
-      else if (name === "transform" && args.length === 6)
-        matrix = multiply(matrix, Array.from(args));
-      else if (name === "paintFormXObjectBegin") {
-        save();
-        if (args[0]?.length === 6)
-          matrix = multiply(matrix, Array.from(args[0]));
-      } else if (name === "paintFormXObjectEnd") restore();
-      else if (name === "beginGroup") {
-        save();
-        if (args[0]?.matrix?.length === 6)
-          matrix = multiply(matrix, Array.from(args[0].matrix));
-      } else if (name === "endGroup") restore();
-      else if (name === "paintImageXObject")
-        addImage(args[0], IDENTITY, [args[1], args[2]]);
-      else if (name === "paintInlineImageXObject")
-        addImage(null, IDENTITY, [args[0]?.width, args[0]?.height]);
-      else if (name === "paintImageXObjectRepeat") {
-        const positions = args[3] || [];
-        for (let j = 0; j + 1 < positions.length; j += 2)
-          addImage(`${args[0]}-${j / 2}`, [
-            args[1],
-            0,
-            0,
-            args[2],
-            positions[j],
-            positions[j + 1],
-          ]);
-      } else if (name === "paintInlineImageXObjectGroup") {
-        // 내부 아틀라스로 묶인 이미지 조각은 그림 전체인지 판단할 수 없습니다.
-        warnings.push(
-          "묶인 이미지 조각이 있어 해당 영역은 원본 페이지로 확인해야 합니다.",
+  function visibleTextContent(content, graphics, viewport) {
+    const paints = list(graphics.text_paints);
+    const inside = (point, box) =>
+      point[0] >= box[0] &&
+      point[0] <= box[2] &&
+      point[1] >= box[1] &&
+      point[1] <= box[3];
+    return {
+      ...content,
+      items: (content.items || []).filter((item) => {
+        if (!item.str?.trim() || !item.transform) return true;
+        const m = multiply(viewport.transform, item.transform);
+        const scale = Math.hypot(viewport.transform[0], viewport.transform[1]);
+        const height = Math.hypot(m[2], m[3]);
+        // 회전 글자/복잡한 글꼴은 추정하여 버리지 않고 기존 텍스트 경계를 유지합니다.
+        if (Math.abs(m[1]) > Math.abs(m[0]) * 0.15) return true;
+        const point = [
+          (m[4] + (Math.abs(item.width || 0) * scale) / 2) / viewport.width,
+          (m[5] - height * 0.35) / viewport.height,
+        ];
+        const matches = paints.filter((paint) => inside(point, paint.box));
+        return (
+          !matches.length ||
+          matches.some((paint) => paint.visible && inside(point, paint.clip))
         );
-      }
-    }
-    return { images, warnings: [...new Set(warnings)] };
+      }),
+    };
+  }
+
+  /** PDF.js 공개 연산자 목록에서 이미지의 실제 페이지 경계를 얻습니다. */
+  function imageRegionsFromOperators(
+    operators,
+    viewport,
+    OPS = {},
+    analyzed = null,
+  ) {
+    // 이미지와 벡터가 동일한 변환·클리핑·투명도 규칙을 사용해야 합니다.
+    const graphics =
+      analyzed || graphicsFromOperators(operators, viewport, OPS);
+    const images = graphics.marks.flatMap((mark) => {
+      if (mark.kind !== "image" || mark.is_mask) return [];
+      const box = validBox(mark.box);
+      if (!box) return [];
+      const area = (box[2] - box[0]) * (box[3] - box[1]);
+      if (area < 0.004 || area > 0.92) return [];
+      return [
+        {
+          id: mark.image_id,
+          box,
+          pixel_width: mark.pixel_width || null,
+          pixel_height: mark.pixel_height || null,
+        },
+      ];
+    });
+    return { images, warnings: graphics.warnings };
   }
 
   /** 같은 줄의 분리된 단어를 합치되 서로 다른 본문 단은 합치지 않습니다. */
@@ -480,10 +593,18 @@
   }
 
   function captionsFromTextContent(content, viewport) {
-    return linesFromTextContent(content, viewport).flatMap((line) => {
+    const captions = linesFromTextContent(content, viewport).flatMap((line) => {
       const match = line.text.match(
-        /^(?:fig(?:ure)?\.?\s*)([a-z]?\d+[a-z]?)(?:[.:)\s]|$)/i,
+        /^(?:fig(?:ure)?\.?\s*)([a-z]?\d+[a-z]?)(?=[.:)\s]|$)/i,
       );
+      // 본문의 'Figure 2 shows ...'는 그림 설명문이 아닙니다.
+      if (
+        match &&
+        /^\s+(?:shows?|illustrates?|demonstrates?|presents?|depicts?|indicates?|compares?|summari[sz]es?|was|were|is|are)\b/i.test(
+          line.text.slice(match[0].length),
+        )
+      )
+        return [];
       return match
         ? [
             {
@@ -494,6 +615,23 @@
           ]
         : [];
     });
+    // PDF 재편집 과정에서 같은 캡션이 수 pt 간격으로 겹쳐 저장될 수 있습니다.
+    // 같은 번호와 같은 문장 시작, 거의 같은 위치인 경우에만 하나로 합칩니다.
+    const unique = [];
+    const normalized = (value) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+    for (const candidate of captions) {
+      const duplicate = unique.find(
+        (entry) =>
+          labelKey(entry.label) === labelKey(candidate.label) &&
+          Math.abs(entry.box[0] - candidate.box[0]) * viewport.width < 5 &&
+          Math.abs(entry.box[1] - candidate.box[1]) * viewport.height < 5 &&
+          normalized(entry.text).slice(0, 35) ===
+            normalized(candidate.text).slice(0, 35),
+      );
+      if (duplicate) duplicate.box = unionBox([duplicate.box, candidate.box]);
+      else unique.push(candidate);
+    }
+    return unique;
   }
 
   /** 텍스트로 그려진 축·범례도 포함합니다. 회전된 세로축 제목을 버리지 않습니다. */
@@ -537,21 +675,48 @@
       page.getTextContent(),
       page.getOperatorList(),
     ]);
-    const regions = imageRegionsFromOperators(
+    const graphics = graphicsFromOperators(
       operators,
       viewport,
       pdfjsLib?.OPS || {},
     );
+    const regions = imageRegionsFromOperators(
+      operators,
+      viewport,
+      pdfjsLib?.OPS || {},
+      graphics,
+    );
+    const visibleContent = visibleTextContent(content, graphics, viewport);
     return {
       page: pageNumber,
       width: viewport.width,
       height: viewport.height,
       ...regions,
-      captions: captionsFromTextContent(content, viewport),
-      text_lines: linesFromTextContent(content, viewport),
-      text_boxes: textBoxesFromContent(content, viewport),
-      graphics: graphicsFromOperators(operators, viewport, pdfjsLib?.OPS || {}),
+      captions: captionsFromTextContent(visibleContent, viewport),
+      text_lines: linesFromTextContent(visibleContent, viewport),
+      text_boxes: textBoxesFromContent(visibleContent, viewport),
+      graphics,
     };
+  }
+
+  /** 전체 페이지 대체 이미지만 묶습니다. 개별 그림이나 판독 결과는 합치지 않습니다. */
+  function displayGroups(figures) {
+    const groups = [];
+    for (const figure of list(figures)) {
+      const previous =
+        figure.crop_status === "full_page_fallback" && figure.url
+          ? groups.find(
+              (group) =>
+                group.figure.crop_status === "full_page_fallback" &&
+                group.figure.url === figure.url &&
+                (group.figure.fig_page || group.figure.page) ===
+                  (figure.fig_page || figure.page),
+            )
+          : null;
+      if (previous) previous.figures.push(figure);
+      else groups.push({ figure, figures: [figure] });
+    }
+    return groups;
   }
 
   /** 캡션/본문을 경계로 삼아 실제 그리기 명령의 여러 패널을 함께 보존합니다. */
@@ -651,8 +816,26 @@
     if (!viewport.width || !viewport.height) return null;
     const captions = list(layout.captions);
     const framing = captionFrames(layout);
+    const runningRules = new Set(
+      layout.graphics.marks.filter(
+        (mark) =>
+          mark.kind === "vector" &&
+          mark.box[1] < 0.08 &&
+          mark.box[3] - mark.box[1] < 2 / viewport.height &&
+          mark.box[2] - mark.box[0] > 0.75 &&
+          list(layout.text_lines).some(
+            (line) => line.box[3] < mark.box[1] && line.box[1] > 0.02,
+          ) &&
+          !layout.graphics.marks.some(
+            (other) =>
+              other !== mark &&
+              other.box[3] - other.box[1] > 0.04 &&
+              intersects(other.box, paddedBox(mark.box, 2, viewport)),
+          ),
+      ),
+    );
     const graphicMarks = layout.graphics.marks.filter(
-      (mark) => !framing.excluded.has(mark),
+      (mark) => !framing.excluded.has(mark) && !runningRules.has(mark),
     );
     const bands = [];
     const horizontalOverlap = (a, b) =>
@@ -1597,6 +1780,7 @@
     textBoxesFromContent,
     captionsFromTextContent,
     validBox,
+    displayGroups,
     LIMITS,
   });
 })(typeof window !== "undefined" ? window : globalThis);

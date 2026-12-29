@@ -39,6 +39,149 @@ const structure = (plot, points, statistic = "unknown") => ({
   ],
 });
 
+test("그룹 bbox 밖의 재사용 이미지를 버리고 부분 클리핑은 보존한다", () => {
+  const result = figures.imageRegionsFromOperators(
+    ops(
+      ["beginGroup", [{ bbox: [50, 300, 350, 600] }]],
+      ["paintFormXObjectBegin", [null, null]],
+      ["save"],
+      ["transform", [300, 0, 0, 200, 30, 450]],
+      ["paintImageXObject", ["visible", 600, 400]],
+      ["restore"],
+      ["save"],
+      ["transform", [300, 0, 0, 100, 30, 20]],
+      ["paintImageXObject", ["outside", 600, 200]],
+      ["restore"],
+      ["paintFormXObjectEnd"],
+      ["endGroup"],
+    ),
+    viewport,
+  );
+  assert.deepEqual(plain(result.images.map((x) => x.id)), ["visible"]);
+  closeBox(result.images[0].box, [50 / 600, 0.25, 0.55, 0.4375]);
+});
+
+test("투명한 경로는 그림 경계에 포함하지 않고 복원 뒤 불투명 경로만 포함한다", () => {
+  const result = figures.graphicsFromOperators(
+    ops(
+      ["save"],
+      [
+        "setGState",
+        [
+          [
+            ["CA", 0],
+            ["ca", 0],
+          ],
+        ],
+      ],
+      ["constructPath", [[19], [0, 0, 600, 800]]],
+      ["fillStroke"],
+      ["restore"],
+      ["constructPath", [[19], [100, 200, 200, 100]]],
+      ["fill"],
+    ),
+    viewport,
+  );
+  assert.equal(result.complete, true);
+  assert.equal(result.marks.length, 1);
+  closeBox(result.marks[0].box, [1 / 6, 0.625, 0.5, 0.75]);
+});
+
+test("클립 밖 숨은 캡션과 본문 Figure 참조를 제외하고 겹친 캡션을 합친다", async () => {
+  const span = (str, x, y, width) => ({
+    str,
+    width,
+    transform: [10, 0, 0, 10, x, y],
+  });
+  const content = {
+    items: [
+      span("Figure 1. Caption", 60, 550, 100),
+      span("Figure 1. Caption", 60, 300, 100),
+      span("Figure 1. Caption", 60, 298, 100),
+      span("Figure 2 shows the result", 60, 220, 160),
+    ],
+  };
+  const operators = ops(
+    ["beginGroup", [{ bbox: [0, 100, 600, 400] }]],
+    ["beginText"],
+    ["setFont", ["test", 10]],
+    ["setTextMatrix", [1, 0, 0, 1, 60, 550]],
+    ["showText", [[{ unicode: "Figure 1. Caption", width: 10000 }]]],
+    ["endGroup"],
+  );
+  const pdf = {
+    getPage: async () => ({
+      getViewport: () => viewport,
+      getTextContent: async () => content,
+      getOperatorList: async () => operators,
+    }),
+  };
+  const result = await figures.analyzePage(pdf, 1, {});
+  assert.equal(result.captions.length, 1);
+  assert.equal(result.captions[0].label, "Fig. 1");
+  assert.ok(result.captions[0].box[1] > 0.6);
+});
+
+test("페이지 머리말 구분선은 인접 그래프 패널의 경계로 합치지 않는다", () => {
+  const result = figures.resolveRegion(
+    {
+      width: 600,
+      height: 800,
+      captions: [caption("Fig. 1", [0.1, 0.65, 0.95, 0.68])],
+      images: [],
+      text_lines: [{ text: "Journal name", box: [0.05, 0.035, 0.3, 0.05] }],
+      text_boxes: [],
+      graphics: {
+        complete: true,
+        marks: [
+          { kind: "vector", box: [0.05, 0.06, 0.95, 0.061] },
+          { kind: "vector", box: [0.3, 0.085, 0.9, 0.6] },
+        ],
+      },
+    },
+    { label: "Fig. 1" },
+  );
+  assert.equal(result.crop_status, "pdf_graphics_region");
+  assert.ok(result.box[0] > 0.29);
+  assert.ok(result.box[1] > 0.08);
+});
+
+test("같은 페이지 대체 캡처는 한 번 표시하며 각 그림의 판독 데이터는 유지한다", () => {
+  const input = [
+    {
+      label: "Figure 1",
+      page: 2,
+      crop_status: "full_page_fallback",
+      url: "same",
+      structure: { panels: [1] },
+    },
+    {
+      label: "Figure 2",
+      page: 2,
+      crop_status: "full_page_fallback",
+      url: "same",
+      structure: { panels: [2] },
+    },
+    {
+      label: "Figure 3",
+      page: 3,
+      crop_status: "full_page_fallback",
+      url: "same",
+    },
+    {
+      label: "Figure 4",
+      page: 2,
+      crop_status: "pdf_image_region",
+      url: "same",
+    },
+  ];
+  const groups = figures.displayGroups(input);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].figures.length, 2);
+  assert.equal(groups[0].figures[1].structure.panels[0], 2);
+  assert.equal(input.length, 4);
+});
+
 test("PDF 이미지 행렬과 저장/복원이 페이지 좌표를 정확히 보존한다", () => {
   const result = figures.imageRegionsFromOperators(
     ops(
