@@ -1,24 +1,8 @@
-# 외부 DB 연결과 결과 해석
+# 외부 정보 연결과 결과 해석
 
-이 문서는 2026-12-24에 구현·확인한 연결 범위를 설명합니다. PDF 추출값은 외부 조회값으로 덮어쓰지 않습니다. 외부 API는 Render에서 호출하며, 응답에는 조회일시·조회어·출처 URL·상태를 남깁니다. API 인증값은 출처 URL·내보내기·오류 응답에 포함하지 않습니다.
+PDF 추출값은 외부 조회값으로 덮어쓰지 않습니다. 조회 기록에는 조회어·출처 URL·조회 시각·상태를 남기며, 인증값은 공개 출처 URL이나 내보내기에 포함하지 않습니다. 전체 지원 범위는 [연결 현황](connection-status.md)을 참고하세요.
 
-후속 운영 점검은 [2026-12-28 외부 DB 8편 점검](external-db-review-20261228.md)을 참고하세요. 기존 시간초과·예비자료 사본을 재조회했고, KOSIS 화면 요약도 예비자료 사용과 일부 조회 실패를 구분하도록 보완했습니다.
-
-물질명과 subtype 중 더 짧은 분류명을 무조건 우선하지 않습니다. 예를 들어 원문 `microcystin-LR`를 `microcystin`으로 축약해 CAS를 확정하지 않습니다. 두 필드의 전체 이름 토큰 관계가 명확할 때만 더 구체적인 염·수화물 이름을 사용하며, 변이체·염 이름이 상충하면 후보와 확인 필요 상태를 남깁니다. 기존 조회 사본은 자동 수정하지 않으므로 이전 결과에는 외부 DB 재조회가 필요합니다.
-
-## Render 설정
-
-Render 서비스의 **Environment**에 다음 이름으로 등록합니다. GitHub Pages, `config.js`, GitHub 저장소에는 실제 값을 넣지 않습니다. 로컬 개발 때만 `.env.example`을 `.env`로 복사합니다. 운영 대시보드를 쓰는 사용자의 컴퓨터에는 `.env`가 필요하지 않습니다.
-
-| 환경 변수                | 용도                                    |
-| ------------------------ | --------------------------------------- |
-| `KECO_API_KEY`           | 한국환경공단 화학물질 정보              |
-| `KOSHA_API_KEY`          | 안전보건공단 MSDS                       |
-| `KOSIS_API_KEY`          | 어업 통계표 카탈로그·품종군 생산량      |
-| `LAW_API_OC`             | 법제처 국가법령정보센터 고시 조회       |
-| `KOSIS_SPECIES_MAP_JSON` | 선택 설정: 검토된 학명-통계표 분류 매핑 |
-
-키는 각 발급 기관에만 전송합니다. 공공데이터포털의 인코딩 키와 디코딩 키를 둘 다 입력할 수 있으며, 요청 때 이중 인코딩하지 않습니다. 법령 API의 `OC`도 서버에서만 사용합니다. 제공받은 TXT의 Claude MCP 설치 명령은 이 서비스에 필요하지 않습니다.
+물질명과 subtype 중 더 짧은 분류명을 무조건 우선하지 않습니다. 원문 `microcystin-LR`를 일반명 `microcystin`으로 축약해 CAS를 확정하지 않으며, 염·수화물·이성질체 이름이 상충하면 후보와 확인 필요 상태를 보존합니다.
 
 ## 실제 조회 범위
 
@@ -35,16 +19,26 @@ Render 서비스의 **Environment**에 다음 이름으로 등록합니다. GitH
 | GBIF 사진                | 정확한 종 식별자와 사진별 CC BY/CC0 이용조건을 확인한 공개 사진                           | 논문 시험 개체의 사진이 아님. 저작자·라이선스·원출처 보존              |
 | KOSIS                    | 어업생산동향조사 품종군 연간 생산량 API 및 공식 CSV 예비자료                              | 품종군과 단일 종을 구분. 미검토 학명은 연결하지 않음                   |
 | 국가법령정보센터         | 기존 고시 4종의 현행 제목·발령일·시행일·원문 링크 조회                                    | 고시 존재/현행 여부가 해당 물질의 규제 적용 판정은 아님                |
-| FishBase·SeaLifeBase·FAO | 공식 파일에서 생성한 배포 인덱스와 런타임 최신판 확인. GitHub Actions의 파일 갱신         | 실제 값은 배포된 판 기준이며 매 요청 원본 전체를 받지 않음             |
+| FishBase·SeaLifeBase·FAO | 공식 파일 기반 인덱스와 최신판 확인         | 실제 값은 배포된 판 기준이며 매 요청 원본 전체를 받지 않음             |
 | EU REACH·CLP             | CELLAR 공식 API로 받은 법령 XML의 CAS 인덱스. Annex XIV/XVII·CLP VI 및 Entry 78 일반 조항 | 출처·통합본 날짜·조건·예외를 제공하며 제품별 규제 적용을 판정하지 않음 |
 | ECHA SVHC Candidate List | 공식 목록·내보내기 링크와 수동 확인 필요 상태                                             | 현재 자동 수집·인덱스 조회 미완료. REACH/CLP 법령 연결과 구분          |
-| 기존 국내 규제목록       | 확인된 CAS의 `kr_reg.json` 기록을 외부 조회 저장 시 논문별 사본으로 보관                  | KECO 실시간 응답과 별도 카드·`KR reference` 시트로 표시                |
+| 기존 국내 규제목록       | 확인된 CAS의 `assets/data/kr_reg.json` 기록을 외부 조회 저장 시 논문별 사본으로 보관                  | KECO 실시간 응답과 별도 카드·`KR reference` 시트로 표시                |
 
-키가 필요한 4개 기관은 키 등록 여부와 실제 조회 성공 여부를 별도로 관리합니다. `configured`는 설정이 있다는 뜻이며, 자료가 조회되었다는 뜻은 아닙니다.
+키가 필요한 4개 기관은 인증 설정 여부와 실제 조회 성공 여부를 별도로 관리합니다. `configured`는 설정이 있다는 뜻이며, 자료가 조회되었다는 뜻은 아닙니다.
 
 물질 식별은 논문에 보고된 유효 CAS를 우선합니다. CAS 미보고 시 구체적인 화학 형태가 `subtype`에 있으면 그 이름의 PubChem 동의어와 유일한 유효 CAS를 확인합니다. 산화수 괄호 주변 공백만 정규화하며 염·수화물·이성질체 표기를 제거하지 않습니다. 불명확한 염·혼합물·입자 형태는 추측하지 않고, 세부 형태 조회가 실패해도 일반 원소명으로 대체하지 않습니다. 범주만 표시한 subtype은 물질 식별어로 사용하지 않습니다. 결과에는 일반명·세부 형태·실제 조회어·식별 근거를 보존하고, 같은 일반명에 다른 형태가 있으면 각각 별도 키로 저장합니다. 외부 화학 형태의 식별은 논문 농도의 원소 질량과 화합물 질량을 자동 변환한다는 뜻이 아닙니다.
 
 `Ca2+`와 `water calcium ion`처럼 전하가 명시된 단원자 이온의 매질 설명은 `water`만 분리하고, 원문 이온명과 남은 설명을 **같은 CID의 정확한 동의어로 함께 확인**합니다. 다른 이온·전하·염을 대신 연결하지 않으며, CAS가 여러 개면 모든 확인된 후보와 미확정 상태를 남깁니다. 구학명 사진·한국명 연결 역시 현재 WoRMS 응답이 확인한 동일 유효 AphiaID 관계에 한정합니다.
+
+## CAS 후보와 원출처 확인
+
+PubChem 동의어의 CAS는 서로 다른 출처에서 기탁된 후보일 수 있습니다. 유일한 CID와 정확 동의어 검증을 통과한 복수 CAS 후보에 대해서는 CAS 주석의 `ReferenceNumber`, `CAS Common Chemistry` 출처명, CAS 값·SourceID·공식 링크의 번호, 원출처 물질명과 기존 후보 포함 여부를 함께 확인합니다. 모두 일치하는 원출처 CAS가 유일하면 `preferred_cas`와 `registry_evidence`를 제공합니다.
+
+이 값은 **논문 원문에서 확인된 CAS가 아닙니다.** 원문의 `NR`, 전체 후보, 확인 필요 상태와 확정 CAS 필드는 유지하며 선호 후보만으로 규제 조회를 자동 실행하지 않습니다. 원출처 주석은 독립적인 분자구조 대조도 아닙니다. 주석 조회 실패·자료 없음·충돌은 각각 사유와 함께 보존합니다.
+
+예를 들어 황산 동의어 후보의 `12772-98-4`는 [NIST의 별도 SO4 radical 기록](https://webbook.nist.gov/cgi/formula?ID=C12772984&Mask=800&Units=CAL)과 연결되므로 모든 후보를 동등한 확정 CAS로 취급할 수 없습니다. 원출처 대조 예시는 [황산](https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/1118/JSON?heading=CAS), [칼슘 이온](https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/271/JSON?heading=CAS), [암모니아](https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/222/JSON?heading=CAS)의 PubChem CAS 주석이며, 각 응답의 원출처·이용조건을 함께 보존합니다.
+
+혼합물·셀레늄 강화 효모·여러 고분자를 다루는 리뷰 전체에 단일 성분 CAS를 부여하지 않습니다. 용액에서 다룬 이온·암모니아와 투입한 염·시약도 별개의 정보입니다. 제품번호나 사양이 없으면 현재 판매 제품이 원문의 제품이라고 추정하지 않습니다.
 
 ## 상태와 원문 보존
 
@@ -59,35 +53,21 @@ Render 서비스의 **Environment**에 다음 이름으로 등록합니다. GitH
 
 KOSHA의 일부 섹션만 실패하면 `partial: true`와 섹션별 상태를 남깁니다. KOSIS 내수면 어법 자료의 부분 실패는 `method_status`·`method_partial`로 구분합니다. KOSIS의 `status=ok`라도 `source_mode=official_csv_snapshot`이면 실시간 조회 성공이 아니라 날짜가 표시된 예비자료이며 `live_status`를 함께 확인해야 합니다. KECO의 함량·예외·발효 조건을 생략하여 단순 위험 점수로 바꾸지 않습니다. 논문 결과, 물질의 유해성, 법적 규제, 관측자료, 생산 통계는 서로 다른 자료입니다.
 
-## KOSIS 품종군 매핑
+## 생물 이름과 대표 이미지
 
-공식 `DT_1EW0004`/`DT_1EW0005`의 분류를 대조한 틸라피아·조피볼락·흰다리새우·넙치류·송어류·굴류·잉어/비단잉어·뱀장어 연결을 기본 제공합니다. 키 외 별도 매핑 설정 없이 최근 3개 연간 자료를 조회합니다. 모든 결과는 품종군 집계이며 단일 종 생산량으로 표시하지 않습니다. API 실패 시 공식 2025년 CSV 예비자료를 날짜와 실패 상태를 함께 표시해 제공합니다.
+WoRMS 또는 GBIF가 정확히 확인한 학명으로 자료를 연결합니다. Wikipedia와 연결된 Wikidata의 P225 학명이 일치해야 하며, 구학명은 현재 WoRMS 성공 응답이 확인한 같은 유효 AphiaID 관계에서만 수용합니다. 한국어 이름은 출처가 있는 외부 정보로 보관하고 논문의 이름을 덮어쓰거나 추측 번역하지 않습니다.
 
-[코드·근거 출처·집계 범위·반환 필드·CSV 갱신 방법](kosis-fisheries.md)을 확인하세요. 추가 종은 공식 학명·국명 근거와 분류 코드를 검토해 기본 매핑에 추가하거나 `KOSIS_SPECIES_MAP_JSON`으로 운영자가 지정할 수 있습니다. 미검토 학명을 유사한 품종에 자동 연결하지 않습니다.
+Wikidata 대표 이미지, 같은 종의 Wikipedia 대표 이미지, GBIF 관측 사진을 순서대로 검토합니다. 파일별 저작자·원본 URL·CC BY/CC BY-SA/CC0 또는 명시적 public-domain 정보를 함께 보존합니다. 출처·이용조건이 불명확한 이미지는 사용하지 않습니다. 이 메타데이터 검증은 모든 사진의 구도나 종 동정의 완전성을 보장하지 않습니다.
 
-## 무료 연결 점검에서 확인한 결과
+API 근거: [MediaWiki Pageimages](https://www.mediawiki.org/wiki/API:Pageimages), [Imageinfo](https://www.mediawiki.org/wiki/API:Imageinfo), [Wikibase API](https://www.mediawiki.org/wiki/Wikibase/API).
 
-2026-12-24 KST에 무료 공식 API만 이용해 다음을 확인했습니다. 이는 추출 정확도에 대한 정답 평가가 아니라 연결 기능 검증입니다.
+## 생산량과 자료 시점
 
-- `Microcystin-LA`: PubChem CID `6437382`, 정확 동의어 및 유일한 유효 CAS `96180-79-9` 확인. 논문 CAS의 `NR`은 유지합니다.
-- 이 CAS의 KECO/KOSHA 결과는 정상 응답의 `notfound`입니다. 키 미설정이나 연결 실패와 다릅니다.
-- 동일 물질의 PubChem GHS는 ECHA C&L 정보를 원출처로 제공하며, 공급처 제품 참조도 제공했습니다.
-- `Oreochromis niloticus`: WoRMS AphiaID `293639`, GBIF 식별자 `4285694`가 일치했고 GBIF·OBIS 관측 통계와 사진 라이선스를 확인했습니다.
-- 납 `7439-92-1` 대조군: KOSHA 세 섹션 성공. KECO는 입자 크기 조건이 다른 두 자료를 반환하므로 단일 규제값으로 합치지 않습니다.
-- 기존 고시 4종의 현행 메타데이터와 KOSIS 품종군의 연간 생산량 API 연결을 확인했습니다.
-- 배포 서버에서도 물질·학명 입력의 외부 조회를 확인했습니다. 응답 상태 집계와 자동 갱신 작업의 실제 확인 범위는 [연결 현황](connection-status.md#배포와-검증-범위)을 따릅니다.
+KOSIS는 검토된 품종군의 최근 3개 연간 자료를 조회합니다. 품종군을 단일 종의 생산량으로 바꾸거나 FAO 종별 통계와 합산하지 않습니다. 분류 변경·실시간 실패 시에는 원인과 날짜가 있는 공식 CSV 예비자료를 구분합니다. [학명·분류 연결 근거](kosis-fisheries.md)를 확인하세요.
 
-조회 건수·최신 버전은 이후 바뀔 수 있으므로 논문 비교 실험에는 각 실행에서 내려받은 JSON의 조회일시와 출처를 함께 보관해야 합니다. 여러 모델 결과가 같다는 것만으로 추출 정확성을 입증할 수 없으며, 원문에 근거한 별도 정답/검토 집합이 필요합니다.
+API는 조회 시점의 응답과 캐시 정보를 제공합니다. FishBase·SeaLifeBase·FAO와 EU 법령은 공식 원본에서 만든 참조 파일을 사용하며, 최신판 확인과 실제 사용 데이터 버전을 구분합니다. 공식 파일 변경의 발견·가공·서비스 반영은 서로 다른 단계입니다. [해외 참조자료](reference-data.md)와 [EU 법령 자료](echa-integration.md)에 출처와 갱신 범위를 기록합니다.
 
-## 저장·호출 제한
-
-논문 PDF와 추출 결과를 별도 백엔드 DB에 저장하지 않습니다. 외부 공개 API 응답만 프로세스 메모리에 최대 24시간 캐시하며, 최대 1,000건/총 32 MiB로 제한하고 재시작하면 사라집니다. 개별 응답 크기와 시간 제한(기본 1 MiB/12초), 호출 간격(250ms)을 적용합니다. 반복 지연을 확인한 WoRMS만 20초 대기 후 시간초과·네트워크 오류·HTTP 502/503/504에서 동일 요청을 최대 한 번 재시도하며 그 응답에 시도 이력을 보존합니다. 후속 캐시 응답에는 원조회 시각과 캐시 여부를 표시합니다. 인증 실패·HTTP 429·응답 형식 오류·정상 자료 없음은 재시도하지 않습니다. 다른 공급자의 자동 재시도는 기본적으로 꺼져 있습니다. 사용자 중지와 전체 요청 시간 제한은 재시도 대기에도 적용합니다. 키를 가진 요청의 리디렉션은 차단합니다.
-
-## 자료 갱신과 논문별 보존
-
-런타임 API는 조회 시점의 응답을 가져오며 서버 메모리 캐시가 적용됩니다. FishBase·SeaLifeBase·FAO와 EU 법령은 공식 원본을 내려받아 생성한 **배포 파일**을 조회합니다. GitHub Actions가 일간/주간으로 원본 변경을 확인해 검증 후 해당 공개 파일을 커밋하며, 운영 서버에 반영하려면 그 커밋을 Render에 배포해야 합니다. 현재 서비스는 [자동 배포가 지원되지 않는 Public Git Repository URL 방식](https://render.com/docs/deploys)이므로 **Manual Deploy → Deploy latest commit** 후 `/api/health`의 실행 커밋을 확인합니다. 화면의 `On Commit` 선택만으로 데이터가 자동 반영된다고 해석하지 않습니다. [해외 참조자료](reference-data.md)와 [EU 법령 갱신](echa-integration.md)의 실행·배포 구분을 확인하세요.
-
-브라우저의 논문별 `external_snapshot`은 사용자가 다시 외부 조회를 실행할 때 갱신합니다. 다른 논문 조회나 서버 데이터 갱신으로 기존 논문의 결과를 바꾸지 않습니다. 기존 국내 `kr_reg.json`의 사본은 확인된 CAS에 대해서만 함께 저장하며, 이미 있는 조회본에 누락된 자료를 자동 보충하지 않습니다. KOSIS 예비 CSV와 `kr_reg.json` 파일은 현재 정기 자동 갱신 대상이 아닙니다.
+브라우저의 논문별 `external_snapshot`은 외부 조회를 다시 실행할 때 갱신됩니다. 다른 논문의 조회나 서버 자료 갱신으로 이전 논문의 사본을 바꾸지 않습니다. KOSIS 예비 CSV와 국내 참조 목록은 정기 자동 갱신 대상이 아닙니다. 연구 비교에는 실행 당시의 JSON과 조회일·사용 버전을 함께 보관해야 합니다.
 
 ## 남은 제한
 
@@ -107,7 +87,3 @@ KOSHA의 일부 섹션만 실패하면 `partial: true`와 섹션별 상태를 �
 - [국가법령정보 공동활용](https://open.law.go.kr/LSO/openApi/guideList.do): 행정규칙 목록 조회 `lawSearch.do?target=admrul`.
 - [CELLAR 공개 API](https://op.europa.eu/en/web/cellar/cellar-data/publications), [EUR-Lex 기계 판독 형식](https://eur-lex.europa.eu/content/tools/Retrieval_machine-readable_formats.pdf), [ECHA CHEM Candidate List](https://chem.echa.europa.eu/obligation-lists/candidateList).
 - [rOpenSci FishBase 연결 방식 변경 안내](https://github.com/ropensci/fishbaseapi): 기존 REST 서비스 폐기와 Parquet/S3 접근 방식.
-
-2026-12-28의 숭어·붕어 통계, 칼슘 이온 CAS 후보, 구학명·대표 사진 보완과 남은 제한은 [후속 점검 기록](external-db-followup-20261228.md)을 확인하세요.
-
-복수 CAS의 원출처 확인 후보와 KOSIS·ECHA 추가 직접 조사 결과는 [세 항목 직접 조사](direct-resolution-20261228.md)를 확인하세요. 원출처 확인 후보는 원문 CAS를 확정하거나 규제 조회를 자동 실행하지 않습니다.

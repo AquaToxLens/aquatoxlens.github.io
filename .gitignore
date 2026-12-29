@@ -11,6 +11,10 @@ __pycache__/
 *.log
 local-data/
 evaluation/private/
+.local/
+/AGENTS.md
+*.bundle
+/downloads/
 
 # 전달받은 연구 자료에서 작성한 비공개 검토 메모
 docs/legacy-data-review.md
