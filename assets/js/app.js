@@ -3504,7 +3504,8 @@ ${doc.text}`;
     const link = (u, l) => (u ? `<a href="${esc(u)}">${esc(l)}</a>` : esc(l));
     const diff =
       s.accepted_scientific_name &&
-      s.accepted_scientific_name !== s.scientific_name_reported;
+      nameKey(s.accepted_scientific_name) !==
+        nameKey(s.scientific_name_query || s.scientific_name_reported);
     return `<div class="card from-ext"><h3>생물종 정보 ${SE(s.fetched)}</h3>
   <h4>학명 확인</h4>${kv([
     ["논문 원본 학명", sci(s.scientific_name_reported)],
