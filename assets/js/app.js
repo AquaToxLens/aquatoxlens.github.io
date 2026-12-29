@@ -341,7 +341,7 @@ Boundary rules: particles < 1 µm -> Nanomaterials (plastics -> Nanoplastics); 1
   /* ---------- 국내 규제목록 ---------- */
   async function loadKR() {
     try {
-      const r = await fetch("kr_reg.json");
+      const r = await fetch("assets/data/kr_reg.json");
       const reader = r.body.getReader();
       const chunks = [];
       let got = 0;

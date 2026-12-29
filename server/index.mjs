@@ -16,17 +16,50 @@ const BODY_LIMIT = 26 * 1024 * 1024;
 const PUBLIC_FILES = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/index.html", ["index.html", "text/html; charset=utf-8"]],
-  ["/extraction.js", ["extraction.js", "text/javascript; charset=utf-8"]],
-  ["/conditions.js", ["conditions.js", "text/javascript; charset=utf-8"]],
-  ["/source-audit.js", ["source-audit.js", "text/javascript; charset=utf-8"]],
-  ["/review-links.js", ["review-links.js", "text/javascript; charset=utf-8"]],
-  ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
-  ["/statistics.js", ["statistics.js", "text/javascript; charset=utf-8"]],
-  ["/figures.js", ["figures.js", "text/javascript; charset=utf-8"]],
-  ["/client.js", ["client.js", "text/javascript; charset=utf-8"]],
-  ["/config.js", ["config.js", "text/javascript; charset=utf-8"]],
-  ["/styles.css", ["styles.css", "text/css; charset=utf-8"]],
-  ["/kr_reg.json", ["kr_reg.json", "application/json; charset=utf-8"]],
+  [
+    "/assets/js/extraction.js",
+    ["assets/js/extraction.js", "text/javascript; charset=utf-8"],
+  ],
+  [
+    "/assets/js/conditions.js",
+    ["assets/js/conditions.js", "text/javascript; charset=utf-8"],
+  ],
+  [
+    "/assets/js/source-audit.js",
+    ["assets/js/source-audit.js", "text/javascript; charset=utf-8"],
+  ],
+  [
+    "/assets/js/review-links.js",
+    ["assets/js/review-links.js", "text/javascript; charset=utf-8"],
+  ],
+  [
+    "/assets/js/app.js",
+    ["assets/js/app.js", "text/javascript; charset=utf-8"],
+  ],
+  [
+    "/assets/js/statistics.js",
+    ["assets/js/statistics.js", "text/javascript; charset=utf-8"],
+  ],
+  [
+    "/assets/js/figures.js",
+    ["assets/js/figures.js", "text/javascript; charset=utf-8"],
+  ],
+  [
+    "/assets/js/client.js",
+    ["assets/js/client.js", "text/javascript; charset=utf-8"],
+  ],
+  [
+    "/assets/js/config.js",
+    ["assets/js/config.js", "text/javascript; charset=utf-8"],
+  ],
+  [
+    "/assets/css/styles.css",
+    ["assets/css/styles.css", "text/css; charset=utf-8"],
+  ],
+  [
+    "/assets/data/kr_reg.json",
+    ["assets/data/kr_reg.json", "application/json; charset=utf-8"],
+  ],
   ["/.nojekyll", [".nojekyll", "text/plain; charset=utf-8"]],
 ]);
 

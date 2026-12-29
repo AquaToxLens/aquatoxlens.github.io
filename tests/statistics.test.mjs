@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const context = vm.createContext({ structuredClone });
 vm.runInContext(
-  await readFile(new URL("../statistics.js", import.meta.url), "utf8"),
+  await readFile(new URL("../assets/js/statistics.js", import.meta.url), "utf8"),
   context,
 );
 const stats = context.FishStatistics;

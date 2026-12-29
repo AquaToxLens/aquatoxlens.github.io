@@ -95,10 +95,10 @@ async function harness({
   external = false,
   externalResult = {},
 } = {}) {
-  const source = await readFile(new URL("../app.js", import.meta.url), "utf8");
+  const source = await readFile(new URL("../assets/js/app.js", import.meta.url), "utf8");
   const modules = await Promise.all(
     ["statistics.js", "figures.js", "extraction.js", "source-audit.js"].map(
-      (file) => readFile(new URL(`../${file}`, import.meta.url), "utf8"),
+      (file) => readFile(new URL(`../assets/js/${file}`, import.meta.url), "utf8"),
     ),
   );
   let stored = structuredClone(initial),

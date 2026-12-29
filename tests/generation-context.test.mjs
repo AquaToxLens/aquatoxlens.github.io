@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const sources = await Promise.all(
   ["app.js", "statistics.js", "source-audit.js"].map((name) =>
-    readFile(new URL(`../${name}`, import.meta.url), "utf8"),
+    readFile(new URL(`../assets/js/${name}`, import.meta.url), "utf8"),
   ),
 );
 const [appSource, statisticsSource, sourceAuditSource] = sources;

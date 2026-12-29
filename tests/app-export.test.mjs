@@ -21,7 +21,7 @@ const [
     "conditions.js",
     "source-audit.js",
     "review-links.js",
-  ].map((file) => readFile(new URL(`../${file}`, import.meta.url), "utf8")),
+  ].map((file) => readFile(new URL(`../assets/js/${file}`, import.meta.url), "utf8")),
 );
 
 function harness(workspace) {

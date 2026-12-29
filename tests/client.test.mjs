@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { webcrypto } from "node:crypto";
 
-const source = await readFile(new URL("../client.js", import.meta.url), "utf8");
+const source = await readFile(new URL("../assets/js/client.js", import.meta.url), "utf8");
 
 // 여러 요청·원자적 커밋·탭 간 트랜잭션 순서를 재현하는 메모리 저장소입니다.
 function fakeIndexedDB({ version: initialVersion = 0 } = {}) {

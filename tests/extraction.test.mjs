@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const context = vm.createContext({});
 vm.runInContext(
-  await readFile(new URL("../extraction.js", import.meta.url), "utf8"),
+  await readFile(new URL("../assets/js/extraction.js", import.meta.url), "utf8"),
   context,
 );
 const extraction = context.FishExtraction;

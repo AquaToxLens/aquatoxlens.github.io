@@ -74,6 +74,9 @@ test("static allowlist refuses environment, server source, traversal, and git fi
   for (const path of [
     "/.env",
     "/.env.example",
+    "/config/.env.example",
+    "/config/render.yaml",
+    "/local-data/example.json",
     "/server/index.mjs",
     "/.git/config",
     "/x/../.env",
@@ -83,10 +86,38 @@ test("static allowlist refuses environment, server source, traversal, and git fi
     assert.equal((await fetch(base + path)).status, 404, path);
   }
   assert.equal((await fetch(base + "/")).status, 200);
-  assert.equal((await fetch(base + "/app.js", { method: "HEAD" })).status, 200);
-  assert.equal((await fetch(base + "/conditions.js")).status, 200);
-  assert.equal((await fetch(base + "/source-audit.js")).status, 200);
-  assert.equal((await fetch(base + "/review-links.js")).status, 200);
+  assert.equal(
+    (await fetch(base + "/assets/js/app.js", { method: "HEAD" })).status,
+    200,
+  );
+  assert.equal((await fetch(base + "/assets/js/conditions.js")).status, 200);
+  assert.equal((await fetch(base + "/assets/js/source-audit.js")).status, 200);
+  assert.equal((await fetch(base + "/assets/js/review-links.js")).status, 200);
+});
+
+test("the page and its grouped browser assets are served together", async (t) => {
+  const { base } = await start(t, () => {
+    throw new Error("static resources must not call upstream");
+  });
+  const html = await (await fetch(base + "/")).text();
+  const urls = [...html.matchAll(/(?:src|href)="(assets\/[^"]+)"/g)].map(
+    (match) => match[1],
+  );
+  assert.ok(urls.length > 0, "the page must reference its browser assets");
+  for (const url of urls) {
+    const response = await fetch(new URL(url, base + "/"));
+    assert.equal(response.status, 200, url);
+    assert.match(
+      response.headers.get("content-type"),
+      url.includes(".css") ? /^text\/css/ : /^text\/javascript/,
+      url,
+    );
+    assert.ok((await response.text()).length > 0, url);
+  }
+  const registry = await fetch(base + "/assets/data/kr_reg.json");
+  assert.equal(registry.status, 200);
+  assert.match(registry.headers.get("content-type"), /^application\/json/);
+  assert.ok(Object.keys(await registry.json()).length > 0);
 });
 
 test("auth is mandatory even without browser Origin, and unconfigured token fails closed", async (t) => {

@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const context = vm.createContext({});
 vm.runInContext(
-  readFileSync(new URL("../source-audit.js", import.meta.url), "utf8"),
+  readFileSync(new URL("../assets/js/source-audit.js", import.meta.url), "utf8"),
   context,
 );
 const sourceAudit = context.FishSourceAudit;

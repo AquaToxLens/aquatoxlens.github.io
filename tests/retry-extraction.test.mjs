@@ -319,7 +319,7 @@ async function harness(
       "figures.js",
       "extraction.js",
       "source-audit.js",
-    ].map((file) => readFile(new URL(`../${file}`, import.meta.url), "utf8")),
+    ].map((file) => readFile(new URL(`../assets/js/${file}`, import.meta.url), "utf8")),
   );
   const marker = "  /* ---------- 이벤트 ---------- */";
   assert.ok(
