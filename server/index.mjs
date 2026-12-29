@@ -17,6 +17,10 @@ const PUBLIC_FILES = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/index.html", ["index.html", "text/html; charset=utf-8"]],
   [
+    "/assets/images/aquatoxlens-logo.png",
+    ["assets/images/aquatoxlens-logo.png", "image/png"],
+  ],
+  [
     "/assets/js/extraction.js",
     ["assets/js/extraction.js", "text/javascript; charset=utf-8"],
   ],
@@ -32,10 +36,7 @@ const PUBLIC_FILES = new Map([
     "/assets/js/review-links.js",
     ["assets/js/review-links.js", "text/javascript; charset=utf-8"],
   ],
-  [
-    "/assets/js/app.js",
-    ["assets/js/app.js", "text/javascript; charset=utf-8"],
-  ],
+  ["/assets/js/app.js", ["assets/js/app.js", "text/javascript; charset=utf-8"]],
   [
     "/assets/js/statistics.js",
     ["assets/js/statistics.js", "text/javascript; charset=utf-8"],
@@ -350,7 +351,8 @@ export function createDashboardServer({
         return json(res, 200, {
           configured: Boolean(
             config.apiKey &&
-            (config.accessMode === "public" || config.accessToken.length >= 24),
+              (config.accessMode === "public" ||
+                config.accessToken.length >= 24),
           ),
           accessMode: config.accessMode,
           limits: {

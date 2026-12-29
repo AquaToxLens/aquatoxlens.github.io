@@ -109,10 +109,20 @@ test("the page and its grouped browser assets are served together", async (t) =>
     assert.equal(response.status, 200, url);
     assert.match(
       response.headers.get("content-type"),
-      url.includes(".css") ? /^text\/css/ : /^text\/javascript/,
+      url.includes(".png")
+        ? /^image\/png/
+        : url.includes(".css")
+          ? /^text\/css/
+          : /^text\/javascript/,
       url,
     );
-    assert.ok((await response.text()).length > 0, url);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    assert.ok(bytes.length > 0, url);
+    if (url.includes(".png"))
+      assert.deepEqual(
+        [...bytes.slice(0, 8)],
+        [137, 80, 78, 71, 13, 10, 26, 10],
+      );
   }
   const registry = await fetch(base + "/assets/data/kr_reg.json");
   assert.equal(registry.status, 200);
