@@ -6,7 +6,7 @@ import {
   lookupChemicalAnnotations,
   usableName,
 } from "./providers-chemistry.mjs";
-import { lookupSpecies } from "./providers-biodiversity.mjs";
+import { lookupSpecies, parseSpeciesName } from "./providers-biodiversity.mjs";
 import { echaLookup } from "./providers-echa.mjs";
 import {
   domesticConfiguration,
@@ -135,10 +135,8 @@ export function createEnricher(
       const key = nameKey(name);
       if (seenNames.has(key)) continue;
       seenNames.add(key);
-      if (
-        !/^[A-Za-z][A-Za-z .()'-]{2,150}$/.test(name) ||
-        /^(NR|NA)$/i.test(name)
-      ) {
+      const parsedName = parseSpeciesName(name);
+      if (!parsedName) {
         output.lookups.push(
           statusRecord(
             "WoRMS",
@@ -154,13 +152,42 @@ export function createEnricher(
       output.lookups.push(...result.lookups);
       output.species[key].kosis.catalogue = output.statistics_sources[0];
       if (referenceLookup) {
+        // 동명이종의 명명자가 충돌한 경우 단순 학명 참조자료로 종을 확정하지 않습니다.
+        if (parsedName.authority && result.data.authority_match_status !== "matched") {
+          for (const provider of ["FishBase/SeaLifeBase", "FAO ASFIS/FishStat"])
+            output.lookups.push(statusRecord(provider, name, "skipped",
+              "보고된 명명자를 확인하지 못해 공식 참조자료 연결을 건너뛰었습니다.", {
+                scientific_name_reported: name,
+                scientific_name_query: parsedName.query,
+                reported_authority: parsedName.authority,
+              }));
+          continue;
+        }
         // 구학명은 WoRMS가 확인한 유효명에 한해서만 공식 참조자료와 다시 대조합니다.
-        const reference = await referenceLookup(name, signal, {
+        const reference = await referenceLookup(parsedName.query, signal, {
           acceptedName: result.data.accepted_scientific_name,
           acceptedNameEvidence: result.lookups.find(
             (record) => record.provider === "WoRMS",
           ),
         });
+        // 조회용 학명과 논문의 원래 표기는 서로 다른 출처로 남깁니다.
+        if (parsedName.authority) {
+          for (const field of ["fishbase", "fao"]) {
+            if (!reference.data?.[field]) continue;
+            reference.data[field] = {
+              ...reference.data[field],
+              scientific_name_reported: name,
+              scientific_name_query: parsedName.query,
+              reported_authority: parsedName.authority,
+            };
+          }
+          reference.lookups = (reference.lookups || []).map((record) => ({
+            ...record,
+            scientific_name_reported: name,
+            scientific_name_query: parsedName.query,
+            reported_authority: parsedName.authority,
+          }));
+        }
         Object.assign(output.species[key], reference.data || {});
         output.species[key].sources = [
           ...new Set([
