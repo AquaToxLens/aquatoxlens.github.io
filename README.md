@@ -57,12 +57,10 @@
 
 복잡한 표, 다단 편집, 그림의 축·범례, 혼합물 및 모호한 CAS는 추가 검토가 필요합니다. 그래프에서 읽은 값은 원문에 명시된 수치와 구분하며, 추출 완료가 내용의 정확성을 보장하지는 않습니다. [추출 방법](docs/research/extraction-methods.md)과 [원문 검토 기준](docs/research/source-audit.md)을 참고하세요.
 
+LLM을 활용한 보조 교차검토는 [원문 근거 검토 지침](evaluation/review-instructions.md)을 따릅니다. 논문별 원문·추출값·그림·화면 증거를 함께 검토하고, 미확인 항목을 점수로 바꾸지 않습니다.
+
 필드 평가 도구에는 가상 예제가 포함되어 있습니다. 이 예제는 실제 논문의 정답셋이나 검증 성능을 의미하지 않습니다.
 
 ```bash
 node evaluation/evaluate.mjs evaluation/gold.example.json evaluation/prediction.example.json
 ```
-
-## 프로젝트 출처
-
-기존 연구팀 대시보드를 바탕으로 개발했습니다. 사람 기여와 원본 프로젝트는 [프로젝트 출처](docs/project-provenance.md)에, 외부 자료의 이용조건은 각 출처 문서에 보존합니다.
