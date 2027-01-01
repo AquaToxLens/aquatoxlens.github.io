@@ -313,6 +313,39 @@ test("an empty endpoint response remains partial when analysis already contains 
   );
 });
 
+test("a split legacy endpoint retry does not schedule its root a second time", async () => {
+  const initial = completedIntegratedWorkspace();
+  initial.data[PAPER].results_sections[0].pages = [8, 9, 10, 11];
+  initial.data[PAPER].results_sections[0].figures = [];
+  initial.data[PAPER].meta.section_tasks[0].pages = [8, 9, 10, 11];
+  initial.data[PAPER].meta.section_tasks[0].figures = [];
+  initial.data[PAPER].analyses[0].source_page = 8;
+  const run = await harness(
+    initial,
+    [
+      { target: "3", fail: "incomplete_response" },
+      { target: "3", output: pageOutput("SMX EC50", 8, 2.69) },
+      { target: "3", output: pageOutput("CIP EC50", 10, 14.98) },
+    ],
+    {
+      graph: false,
+      figures: false,
+      external: false,
+      sourcePages: Array.from({ length: 11 }, (_, index) =>
+        `Page ${index + 1} source evidence. `.repeat(10),
+      ),
+    },
+  );
+  assert.equal(await run.run(), "complete");
+  assert.equal(run.requests.length, 3);
+  assert.deepEqual(
+    plain(run.stored().rows[PAPER].map((row) => row.extraction_task)),
+    ["3::endpoint::pages:8,9", "3::endpoint::pages:10,11"],
+  );
+  assert.equal(run.stored().data[PAPER].analyses.length, 1);
+  assert.equal(run.stored().data[PAPER].meta.recovery_history.length, 1);
+});
+
 test("new integrated extraction schedules endpoint rows only after the analysis reports direct toxicity values", async () => {
   const initial = workspace();
   initial.papers = {};

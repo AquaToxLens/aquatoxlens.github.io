@@ -2523,9 +2523,14 @@ ${doc.text}`;
             (section) =>
               !failed.includes(section.id) &&
               FishExtraction.hasDirectEndpointValues(analyses, section) &&
-              !secs.some(
-                (task) => task.task_id === `${section.id}::endpoint`,
-              ),
+              !secs.some((task) => {
+                const root = `${section.id}::endpoint`;
+                return (
+                  task.task_id === root ||
+                  task.recovery_root === root ||
+                  task.task_id?.startsWith(`${root}::pages:`)
+                );
+              }),
           )
           .map(FishExtraction.endpointTask);
         if (endpointTasks.length) {
