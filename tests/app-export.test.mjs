@@ -1895,3 +1895,32 @@ test("KOSIS 추가 상태 설명은 HTML을 이스케이프하고 비밀키 필�
   assert.doesNotMatch(html, /<script|<img|<b>|DO_NOT_RENDER_SECRET/);
   assert.equal(JSON.stringify(record), before);
 });
+
+test("standard production exports one source per species even when several experimental cohorts share it", () => {
+  const workspace = minimalWorkspace();
+  workspace.data["test-paper"].organisms.push({
+    id: "O2",
+    scientific_name: "Oreochromis niloticus",
+  });
+  workspace.species["oreochromis niloticus"] = {
+    fao: {
+      asfis_code: "NIL",
+      aquaculture: {
+        year: 2024,
+        world: 12,
+        korea: null,
+        series: [{ year: 2024, t: 12 }],
+      },
+    },
+  };
+  const app = harness(workspace),
+    tables = app.tables(allRows(app));
+  assertAligned(tables);
+  assert.equal(tables["Standard production"].length, 5);
+  assert.equal(
+    tables["Standard production"].filter(
+      (r) => r[2] === "world" && r[3] === "aquaculture",
+    )[0][5],
+    12,
+  );
+});

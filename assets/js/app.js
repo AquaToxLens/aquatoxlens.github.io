@@ -3170,7 +3170,7 @@ ${doc.text}`;
       (r) => r.reading_status === "numerical_estimate",
     ).length;
     const issues = globalThis.FishStandards?.graphAudit(f) || [];
-    return `${issues.map((x) => `<p class="note">${esc(x.message)}</p>`).join("")}<details class="graph-data"><summary>그래프 판독 · 수치 추정 ${numeric}개 / ${rows.length}개 · ${issues.length ? "일부 누락·불일치 확인" : "미검증"}</summary><p class="note2">그림에서 읽은 근삿값입니다. 본문에 보고된 수치와 구분하여 Excel의 Graph readings 시트에 저장합니다.</p>${rows.length ? `<div class="scroll"><table><thead><tr><th>패널</th><th>계열</th><th>X</th><th>통계량·값</th><th>판독 상태·불확실성</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.panel || r.panel_id)}</td><td>${esc(r.series || r.series_label)}</td><td>${esc(r.x)}</td><td>${esc(FishStatistics.formatValue(r))}${r.y_unit ? " " + esc(r.y_unit) : ""}</td><td>${esc(r.reading_status)}${r.uncertainty ? " · " + esc(r.uncertainty) : ""}</td></tr>`).join("")}</tbody></table></div>` : `<p class="note2">수치로 읽을 수 있는 점이 없습니다.</p>`}${(f.structure.warnings || []).map((w) => `<p class="note2">${esc(w)}</p>`).join("")}${f.structure.notes ? `<p class="note2">원래 판독 설명(미검증): ${esc(Array.isArray(f.structure.notes) ? f.structure.notes.join(" · ") : f.structure.notes)}</p>` : ""}</details>`;
+    return `<details class="graph-data"><summary>그래프 판독 · 수치 추정 ${numeric}개 / ${rows.length}개 · ${issues.length ? "일부 누락·불일치 확인" : "미검증"}</summary><p class="note2">그림에서 읽은 근삿값입니다. 본문에 보고된 수치와 구분하여 Excel의 Graph readings 시트에 저장합니다.</p>${rows.length ? `<div class="scroll"><table><thead><tr><th>패널</th><th>계열</th><th>X</th><th>통계량·값</th><th>판독 상태·불확실성</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.panel || r.panel_id)}</td><td>${esc(r.series || r.series_label)}</td><td>${esc(r.x)}</td><td>${esc(FishStatistics.formatValue(r))}${r.y_unit ? " " + esc(r.y_unit) : ""}</td><td>${esc(r.reading_status)}${r.uncertainty ? " · " + esc(r.uncertainty) : ""}</td></tr>`).join("")}</tbody></table></div>` : `<p class="note2">수치로 읽을 수 있는 점이 없습니다.</p>`}${(f.structure.warnings || []).map((w) => `<p class="note2">${esc(w)}</p>`).join("")}${f.structure.notes ? `<p class="note2">원래 판독 설명(미검증): ${esc(Array.isArray(f.structure.notes) ? f.structure.notes.join(" · ") : f.structure.notes)}</p>` : ""}</details>`;
   }
   function figCard(d) {
     const all = [...(d.figures || [])],
@@ -5703,15 +5703,22 @@ ${doc.text}`;
     ];
     for (const { p, d, rows } of all) {
       const standard = standardData(d, rows);
-      for (const organism of d.organisms || []) {
-        const fao = externalMap("species", d)[nameKey(organism.scientific_name)]
-          ?.fao;
+      const productionNames = new Map(
+        [
+          ...(d.organisms || []).map((o) => o.scientific_name),
+          ...(d.reviewed_studies || []).map((s) => s.scientific_name_reported),
+        ]
+          .filter(Boolean)
+          .map((name) => [nameKey(name), name]),
+      );
+      for (const [key, name] of productionNames) {
+        const fao = externalMap("species", d)[key]?.fao;
         if (!fao) continue;
         for (const r of globalThis.FishStandards?.productionSelection(fao)
           .records || [])
           T["Standard production"].push([
             p.id,
-            organism.scientific_name,
+            name,
             r.region,
             r.type,
             r.year,
