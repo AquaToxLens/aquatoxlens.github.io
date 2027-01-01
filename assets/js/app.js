@@ -1,5 +1,5 @@
 {
-  const PROMPT_VERSION = "fish-openai-v6.3";
+  const PROMPT_VERSION = "fish-openai-v6.4";
   const $ = (id) => document.getElementById(id);
   const esc = (v) =>
     String(v ?? "").replace(
@@ -1426,6 +1426,149 @@ Notes:
 ARTICLE TEXT:
 ${doc.text}`;
   }
+  // 개요 전체가 출력 한도에 걸린 경우에만 필드 묶음으로 다시 받습니다.
+  // 단일 응답이 성공한 논문의 호출 수와 결과 형식은 바꾸지 않습니다.
+  const OVERVIEW_RECOVERY_PARTS = [
+    ["publication", "toxicants", "organisms", "methods_pages"],
+    ["groups"],
+    ["results_sections", "review_sections", "figures", "tables", "supplementary"],
+    ["evidence", "source_issues"],
+  ];
+  function overviewRecoveryPrompt(doc, fields, known) {
+    const full = promptOverview(doc);
+    const marker = "\n\nARTICLE TEXT:\n";
+    const cut = full.lastIndexOf(marker);
+    if (cut < 0) throw new Error("논문 개요 복구 프롬프트를 만들지 못했습니다.");
+    const ids = {
+      publication: known.publication && {
+        title: known.publication.title,
+        doi: known.publication.doi,
+        paper_type: known.publication.paper_type,
+      },
+      toxicants: (known.toxicants || []).map(({ id, name }) => ({ id, name })),
+      organisms: (known.organisms || []).map(
+        ({ id, scientific_name, life_stage }) => ({
+          id,
+          scientific_name,
+          life_stage,
+        }),
+      ),
+      groups: (known.groups || []).map(
+        ({ id, label, organism_id, toxicant_ids }) => ({
+          id,
+          label,
+          organism_id,
+          toxicant_ids,
+        }),
+      ),
+    };
+    return `${full.slice(0, cut)}
+
+OUTPUT-LIMIT RECOVERY OVERRIDE: The full-object example above defines field shapes, not the output for this request. Return ONE compact JSON object with ONLY these top-level keys: ${JSON.stringify(fields)}. Include every relevant item in each requested array; use [] when none are reported. Never add another top-level key. Preserve all values and quotes exactly as the paper states them, with no inference. Keep all quotes short. The previously completed identifier map below is authoritative for entities already extracted: reuse those IDs exactly. Assign new unique IDs to entities requested in THIS stage, then reference only IDs actually present in the map or newly assigned here.
+Known IDs: ${JSON.stringify(ids)}.
+${fields.includes("toxicants") ? "Identify toxicants as T1, T2, ... and organisms as O1, O2, ...; no IDs have been assigned yet. Do not add a separate toxicant for a solvent or stock reagent unless the paper treats it as an experimental toxicant." : ""}
+${fields.includes("groups") ? "Assign a different G identifier to each distinct exposure design, beginning with G1. Include all reported treatment levels and controls, not only significant results." : ""}
+${fields.includes("results_sections") ? "Map every Results subsection and every Figure/Table to its printed PDF page. Link group_ids only to the known group IDs. Do not repeat source quotes in section descriptions." : ""}
+${fields.includes("evidence") ? "Return evidence for the identifiers above and every source discrepancy that the original instructions require. Evidence and source_issues are separate arrays. Use the attached page images, when provided, only to verify their actual printed pages." : ""}
+${marker}${doc.text}`;
+  }
+  function checkOverviewRecoveryPart(output, fields, known) {
+    if (!output || typeof output !== "object" || Array.isArray(output))
+      throw new Error("분할한 논문 개요 응답이 객체가 아닙니다.");
+    for (const field of fields) {
+      if (field === "publication") {
+        if (
+          !output.publication ||
+          typeof output.publication !== "object" ||
+          typeof output.publication.title !== "string" ||
+          !output.publication.title.trim()
+        )
+          throw new Error("분할한 논문 서지 정보가 누락되었습니다.");
+      } else requireArray(output, field);
+    }
+    const result = Object.fromEntries(fields.map((field) => [field, output[field]]));
+    const merged = { ...known, ...result };
+    const ids = (key) => {
+      const list = merged[key] || [];
+      const values = list.map((item) => item?.id);
+      if (
+        values.some((value) => typeof value !== "string" || !value.trim()) ||
+        new Set(values).size !== values.length
+      )
+        throw new Error(`${key} 식별자가 누락되었거나 중복되었습니다.`);
+      return new Set(values);
+    };
+    const toxicants = ids("toxicants"),
+      organisms = ids("organisms"),
+      groups = ids("groups");
+    for (const group of merged.groups || []) {
+      if (
+        group.organism_id &&
+        !["NR", "NA"].includes(group.organism_id) &&
+        !organisms.has(group.organism_id)
+      )
+        throw new Error("시험군이 없는 생물 식별자를 참조합니다.");
+      if (
+        !Array.isArray(group.toxicant_ids) ||
+        group.toxicant_ids.some((id) => !toxicants.has(id))
+      )
+        throw new Error("시험군이 없는 물질 식별자를 참조합니다.");
+    }
+    for (const section of [
+      ...(merged.results_sections || []),
+      ...(merged.review_sections || []),
+    ]) {
+      if (
+        Array.isArray(section.group_ids) &&
+        section.group_ids.some((id) => !groups.has(id))
+      )
+        throw new Error("결과 소제목이 없는 시험군 식별자를 참조합니다.");
+    }
+    for (const item of merged.evidence || []) {
+      const target = {
+        toxicant: toxicants,
+        organism: organisms,
+        group: groups,
+      }[item?.entity];
+      if (target && item.id && !target.has(item.id))
+        throw new Error("원문 근거가 없는 물질·생물·시험군 식별자를 참조합니다.");
+    }
+    return result;
+  }
+  async function recoverOverview(
+    sample,
+    doc,
+    images,
+    imagePages,
+    signal,
+    progress,
+  ) {
+    const recovered = {};
+    for (const fields of OVERVIEW_RECOVERY_PARTS) {
+      progress?.(fields);
+      const withImages =
+        fields.includes("methods_pages") ||
+        fields.includes("groups") ||
+        fields.includes("source_issues");
+      const output = await sample.json(
+        overviewRecoveryPrompt(doc, fields, recovered) +
+          (withImages && imagePages.length
+            ? `\nAttached images are PDF pages ${imagePages.join(", ")}, in that order.`
+            : ""),
+        {
+          signal,
+          modelTier: "default",
+          images: withImages ? images : [],
+        },
+      );
+      // 모든 묶음이 끝나기 전에는 사용자의 작업공간에 부분 개요를 쓰지 않습니다.
+      Object.assign(
+        recovered,
+        checkOverviewRecoveryPart(output, fields, recovered),
+      );
+    }
+    return recovered;
+  }
   // 관련 페이지로 문맥을 제한합니다. 페이지 정보가 없으면 전문을 사용합니다.
   function sectionDocument(doc, ov, sec) {
     if (!$("focused").checked) return doc;
@@ -1903,9 +2046,12 @@ ${doc.text}`;
       const overviewImages = await Promise.all(
         overviewImagePages.map((page) => pageImage(doc.pdf, page, "table")),
       );
-      const ov = retryFailed
-        ? structuredClone(old)
-        : await sample.json(
+      const overviewRecoveryHistory = [];
+      let ov;
+      if (retryFailed) ov = structuredClone(old);
+      else {
+        try {
+          ov = await sample.json(
             promptOverview(doc) +
               (overviewImagePages.length
                 ? `\nAttached images are PDF pages ${overviewImagePages.join(", ")}, in that order. Verify printed symbols and units against these images; record unresolved conflicts in source_issues.`
@@ -1916,6 +2062,37 @@ ${doc.text}`;
               images: overviewImages,
             },
           );
+        } catch (error) {
+          if (
+            error?.code !== "incomplete_response" ||
+            error?.meta?.incomplete_reason !== "max_output_tokens"
+          )
+            throw error;
+          overviewRecoveryHistory.push({
+            task_id: "overview",
+            reason: "incomplete_response",
+            incomplete_reason: "max_output_tokens",
+            at: new Date().toISOString(),
+            children: OVERVIEW_RECOVERY_PARTS.map((fields) =>
+              `overview::${fields.join("+")}`,
+            ),
+          });
+          ov = await recoverOverview(
+            sample,
+            doc,
+            overviewImages,
+            overviewImagePages,
+            sig,
+            (fields) =>
+              step(
+                st,
+                1,
+                "run",
+                `논문 개요 출력 한도 복구 · ${fields.join(", ")}`,
+              ),
+          );
+        }
+      }
       if (!ov.publication || typeof ov.publication.title !== "string")
         throw new Error("논문 개요 응답 형식이 올바르지 않습니다.");
       for (const k of [
@@ -1991,7 +2168,7 @@ ${doc.text}`;
       );
       const limits = withImg ? await sample.limits().catch(() => null) : null;
       const completedTasks = new Set();
-      const recoveryHistory = [];
+      const recoveryHistory = overviewRecoveryHistory;
       const currentRun = () => ({
         started_at: started,
         prompt_version: PROMPT_VERSION,

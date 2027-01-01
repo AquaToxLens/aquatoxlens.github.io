@@ -172,11 +172,32 @@ async function harness({
           json: async (prompt) => {
             requests.push(prompt);
             assert.ok(outputs.length, "unexpected model call");
+            const next = outputs.shift();
+            if (next?.__error) {
+              const { code, reason } = next.__error;
+              const usage = {
+                input_tokens: 500,
+                output_tokens: 16000,
+                total_tokens: 16500,
+              };
+              sample.calls.push({
+                response_id: `fixture-${requests.length}`,
+                status: "failed",
+                error_code: code,
+                incomplete_reason: reason,
+                usage,
+              });
+              throw Object.assign(new Error("Mock output-limit failure"), {
+                code,
+                meta: { incomplete_reason: reason, usage },
+              });
+            }
             sample.calls.push({
+              response_id: `fixture-${requests.length}`,
               status: "completed",
               usage: { total_tokens: 15 },
             });
-            return structuredClone(outputs.shift());
+            return structuredClone(next);
           },
         };
         return sample;
@@ -401,7 +422,7 @@ test("malformed figure decisions on redo retain previous verified images and res
   assert.equal(after.meta.figure_retry_failures[0].label, "Fig. 1");
   assert.equal(after.meta.prompt_version, "original-body-prompt");
   assert.equal(after.meta.context_mode, "full-text");
-  assert.equal(after.meta.figure_prompt_version, "fish-openai-v6.3");
+  assert.equal(after.meta.figure_prompt_version, "fish-openai-v6.4");
   assert.equal(after.meta.figure_context_mode, "figure-pages");
   assert.equal(after.meta.figure_api_calls.length, 4);
   assert.deepEqual(
@@ -409,7 +430,7 @@ test("malformed figure decisions on redo retain previous verified images and res
     initial.data[ID].meta.figure_api_calls[0],
   );
   for (const call of after.meta.figure_api_calls.slice(1)) {
-    assert.equal(call.prompt_version, "fish-openai-v6.3");
+    assert.equal(call.prompt_version, "fish-openai-v6.4");
     assert.equal(call.context_mode, "figure-pages");
     assert.ok(Number.isFinite(Date.parse(call.run_started_at)));
   }
@@ -556,6 +577,145 @@ test("external failure persists separately and a duplicate PDF never repeats pai
   h.app.S.batch = true;
   assert.equal(await h.app.extract(), "skipped");
   assert.equal(h.requests.length, 2);
+});
+
+test("output-limited overview recovers all fields and keeps the failed paid call", async () => {
+  const full = overview();
+  full.publication.title = "Four species and two chemicals";
+  full.toxicants = [
+    { id: "T1", name: "Chemical A", cas: "1-11-1" },
+    { id: "T2", name: "Chemical B", cas: "2-22-2" },
+  ];
+  full.organisms = ["Species alpha", "Species beta", "Species gamma", "Species delta"].map(
+    (scientific_name, index) => ({
+      id: `O${index + 1}`,
+      scientific_name,
+      life_stage: "juvenile",
+    }),
+  );
+  full.groups = full.organisms.map((organism, index) => ({
+    id: `G${index + 1}`,
+    label: `Design ${index + 1}`,
+    organism_id: organism.id,
+    toxicant_ids: [index % 2 ? "T2" : "T1"],
+    concentrations: ["0 mg/L", "1 mg/L"],
+    experiments: [{ id: `E${index + 1}`, source_page: 1 }],
+  }));
+  full.results_sections[0].group_ids = ["G1", "G2", "G3", "G4"];
+  full.results_sections[0].figures = ["Figure 1"];
+  full.results_sections[0].tables = ["Table 1"];
+  full.figures = [{ label: "Figure 1", page: 1, caption: "Reported graph." }];
+  full.tables = [{ label: "Table 1", page: 1, caption: "Reported data." }];
+  full.supplementary = [{ label: "Figure S1", mention: "Further results", page: 1 }];
+  full.evidence = [
+    { entity: "toxicant", id: "T1", field: "name", page: 1, text: "Chemical A" },
+    { entity: "group", id: "G4", field: "concentrations", page: 1, text: "1 mg/L" },
+  ];
+  full.source_issues = [
+    { kind: "unit_discrepancy", field: "dose", message: "원문 단위 확인 필요" },
+  ];
+  const h = await harness({
+    outputs: [
+      { __error: { code: "incomplete_response", reason: "max_output_tokens" } },
+      {
+        publication: full.publication,
+        toxicants: full.toxicants,
+        organisms: full.organisms,
+        methods_pages: full.methods_pages,
+      },
+      { groups: full.groups },
+      {
+        results_sections: full.results_sections,
+        review_sections: full.review_sections,
+        figures: full.figures,
+        tables: full.tables,
+        supplementary: full.supplementary,
+      },
+      { evidence: full.evidence, source_issues: full.source_issues },
+      { columns: ["endpoint", "group_id"], rows: [["Survival", "G4"]] },
+    ],
+  });
+  assert.equal(await h.app.extract(), "complete");
+  const saved = h.stored(), id = Object.keys(saved.data)[0];
+  const data = saved.data[id];
+  for (const key of [
+    "publication", "toxicants", "organisms", "groups", "methods_pages",
+    "results_sections", "review_sections", "figures", "tables",
+    "supplementary", "evidence", "source_issues",
+  ])
+    assert.deepEqual(
+      copy(data[key]),
+      key === "publication"
+        ? { ...full.publication, paper_type_source: "model" }
+        : full[key],
+      `Recovered ${key} must be complete`,
+    );
+  assert.deepEqual(data.groups.map((group) => group.organism_id),
+    ["O1", "O2", "O3", "O4"]);
+  assert.equal(saved.rows[id][0].group_id, "G4");
+  assert.equal(data.meta.api_calls.length, 6);
+  assert.equal(data.meta.api_calls[0].status, "failed");
+  assert.equal(data.meta.api_calls[0].usage.total_tokens, 16500);
+  assert.equal(data.meta.api_calls[0].error_code, "incomplete_response");
+  assert.equal(data.meta.recovery_history[0].children.length, 4);
+  assert.equal(h.requests.length, 6, "One failed overview, four parts, one result");
+  assert.match(h.requests[2], /Known IDs:.*Chemical A/);
+  assert.match(h.requests[3], /Known IDs:.*G4/);
+  assert.ok(h.requests.slice(1, 5).every((prompt) =>
+    prompt.includes("OUTPUT-LIMIT RECOVERY OVERRIDE")));
+});
+
+test("overview recovery refuses broken ID links without changing an existing paper", async () => {
+  const initial = oldWorkspace();
+  const original = copy(initial.data[ID]);
+  const full = overview();
+  full.toxicants = [{ id: "T1", name: "Chemical A" }];
+  full.organisms = [{ id: "O1", scientific_name: "Species alpha" }];
+  const h = await harness({
+    initial,
+    outputs: [
+      { __error: { code: "incomplete_response", reason: "max_output_tokens" } },
+      {
+        publication: full.publication,
+        toxicants: full.toxicants,
+        organisms: full.organisms,
+        methods_pages: [1],
+      },
+      { groups: [{ id: "G1", organism_id: "O2", toxicant_ids: ["T1"] }] },
+    ],
+  });
+  assert.equal(await h.app.extract(ID), "failed");
+  assert.deepEqual(h.stored().data[ID], original);
+  assert.equal(h.requests.length, 3);
+  assert.equal(h.stored().runs.at(-1).api_calls.length, 3);
+  assert.equal(h.stored().runs.at(-1).api_calls[0].status, "failed");
+  assert.match(h.message(), /생물 식별자/);
+});
+
+test("unrelated overview failures never trigger extra paid recovery calls", async () => {
+  for (const error of [
+    { code: "incomplete_response", reason: "content_filter" },
+    { code: "rate_limited", reason: "max_output_tokens" },
+  ]) {
+    const h = await harness({ outputs: [{ __error: error }] });
+    assert.equal(await h.app.extract(), "failed");
+    assert.equal(h.requests.length, 1);
+    assert.equal(Object.keys(h.stored().data).length, 0);
+    assert.equal(h.stored().runs.at(-1).api_calls.length, 1);
+  }
+});
+
+test("a recovery fragment that also hits the output limit stops without recursive calls", async () => {
+  const h = await harness({
+    outputs: [
+      { __error: { code: "incomplete_response", reason: "max_output_tokens" } },
+      { __error: { code: "incomplete_response", reason: "max_output_tokens" } },
+    ],
+  });
+  assert.equal(await h.app.extract(), "failed");
+  assert.equal(h.requests.length, 2);
+  assert.equal(Object.keys(h.stored().data).length, 0);
+  assert.equal(h.stored().runs.at(-1).api_calls.length, 2);
 });
 
 test("cancelled external refresh preserves old lookup provenance and offers lookup-only retry", async () => {
