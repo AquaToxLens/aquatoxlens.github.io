@@ -146,6 +146,62 @@ test("페이지 머리말 구분선은 인접 그래프 패널의 경계로 합�
   assert.ok(result.box[1] > 0.08);
 });
 
+test("다음 줄의 보이는 본문과 겹친 숨은 캡션도 실제 기준선으로 구분한다", async () => {
+  const span = (str, x, y) => ({
+    str,
+    width: 140,
+    transform: [10, 0, 0, 10, x, y],
+  });
+  const paint = (str, x, y) => [
+    ["beginText"],
+    ["setFont", ["test", 10]],
+    ["setTextMatrix", [1, 0, 0, 1, x, y]],
+    ["showText", [[{ unicode: str, width: 14000 }]]],
+  ];
+  const pdf = {
+    getPage: async () => ({
+      getViewport: () => viewport,
+      getTextContent: async () => ({ items: [
+        span("Figure 1. Hidden caption", 60, 300),
+        span("Visible body line", 60, 294),
+        span("Figure 1. Actual caption", 60, 400),
+      ] }),
+      getOperatorList: async () => ops(
+        ["beginGroup", [{ bbox: [0, 100, 600, 250] }]],
+        ...paint("Figure 1. Hidden caption", 60, 300), ["endGroup"],
+        ...paint("Visible body line", 60, 294),
+        ...paint("Figure 1. Actual caption", 60, 400),
+      ),
+    }),
+  };
+  const result = await figures.analyzePage(pdf, 1, {});
+  assert.deepEqual(plain(result.captions.map(c => c.text)), ["Figure 1. Actual caption"]);
+  assert.ok(result.text_lines.some(line => line.text === "Visible body line"));
+});
+
+test("miter 여백이 두꺼운 머리말 선은 제외하되 연결된 그래프 축은 유지한다", () => {
+  const layout = {
+    width: 600,
+    height: 800,
+    images: [],
+    text_boxes: [],
+    captions: [caption("Fig. 1", [0.1, 0.65, 0.95, 0.68])],
+    text_lines: [{ text: "Journal 2027", box: [0.05, 0.07, 0.3, 0.085] }],
+    graphics: { complete: true, marks: [
+      { kind: "vector", box: [0.05, 0.097, 0.95, 0.103], path_box: [0.05, 0.1, 0.95, 0.1] },
+      { kind: "vector", box: [0.3, 0.125, 0.9, 0.6] },
+    ] },
+  };
+  const result = figures.resolveRegion(layout, { label: "Fig. 1" });
+  assert.equal(result.crop_status, "pdf_graphics_region");
+  assert.ok(result.box[0] > 0.29);
+  assert.ok(result.box[1] > 0.12);
+  // 동일한 긴 선이 수직 축에 닿으면 그래프 테두리일 수 있으므로 제거하지 않습니다.
+  layout.graphics.marks[1].box = [0.3, 0.1, 0.9, 0.6];
+  const connected = figures.resolveRegion(layout, { label: "Fig. 1" });
+  assert.ok(connected.box[0] < 0.06);
+});
+
 test("같은 페이지 대체 캡처는 한 번 표시하며 각 그림의 판독 데이터는 유지한다", () => {
   const input = [
     {

@@ -7,7 +7,7 @@
 (function (root) {
   "use strict";
 
-  const VERSION = "2027-01-01.1";
+  const VERSION = "2027-01-01.2";
   const IDENTITY = [1, 0, 0, 1, 0, 0];
   const LIMITS = Object.freeze({
     panels: 16,
@@ -257,8 +257,15 @@
           ((mode === 0 || mode === 2) && state.fillAlpha > 0) ||
           ((mode === 1 || mode === 2) && state.strokeAlpha > 0);
         const clip = state.clip;
+        const textMatrix = multiply(viewport.transform, matrix);
         textPaints.push({
           box,
+          // 겹친 다른 줄의 그리기 상자와 혼동하지 않도록 실제 기준선도 보존합니다.
+          baseline:
+            (textMatrix[1] * x0 +
+              textMatrix[3] * (state.textY + state.rise) +
+              textMatrix[5]) /
+            viewport.height,
           visible: visible && intersects(box, clip),
           clip: clip.slice(),
         });
@@ -391,6 +398,7 @@
             "vector",
             i,
             stroke ? (state.lineWidth * state.miter * scale) / 2 : 0,
+            { path_box: path?.slice() },
           );
         endPath();
       } else if (
@@ -488,7 +496,15 @@
           (m[4] + (Math.abs(item.width || 0) * scale) / 2) / viewport.width,
           (m[5] - height * 0.35) / viewport.height,
         ];
-        const matches = paints.filter((paint) => inside(point, paint.box));
+        const overlaps = paints.filter((paint) => inside(point, paint.box));
+        // Form 안의 숨은 캡션이 눈에 보이는 다음 줄과 겹칠 수 있습니다.
+        // 기준선이 일치하는 명령이 있으면 그 명령의 클립/투명도만 판정합니다.
+        const aligned = overlaps.filter(
+          (paint) =>
+            Number.isFinite(paint.baseline) &&
+            Math.abs(paint.baseline * viewport.height - m[5]) <= 1,
+        );
+        const matches = aligned.length ? aligned : overlaps;
         return (
           !matches.length ||
           matches.some((paint) => paint.visible && inside(point, paint.clip))
@@ -820,8 +836,11 @@
       layout.graphics.marks.filter(
         (mark) =>
           mark.kind === "vector" &&
-          mark.box[1] < 0.08 &&
-          mark.box[3] - mark.box[1] < 2 / viewport.height &&
+          mark.box[1] < 0.12 &&
+          // 선의 miter 여백을 두께로 세지 않습니다. 그래프에 연결된 선은 아래에서 보존합니다.
+          (mark.path_box || mark.box)[3] -
+            (mark.path_box || mark.box)[1] <
+            2 / viewport.height &&
           mark.box[2] - mark.box[0] > 0.75 &&
           list(layout.text_lines).some(
             (line) => line.box[3] < mark.box[1] && line.box[1] > 0.02,
