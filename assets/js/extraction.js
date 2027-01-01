@@ -41,9 +41,24 @@
     );
   }
 
-  function tasks(sections) {
+  function endpointTask(section) {
+    return {
+      ...section,
+      kind: "endpoint",
+      part: "endpoint",
+      task_id: `${section.id}::endpoint`,
+    };
+  }
+
+  function tasks(sections, { includeEndpointTasks = false } = {}) {
     return sections.flatMap((section) => {
       const tables = [...new Set(section.tables || [])];
+      // 실제 분석값에 직접 endpoint가 있으면 분석 완료 후 별도 작업을 추가합니다.
+      // includeEndpointTasks는 저장된 재시도 작업의 검증에만 사용합니다.
+      if (["integrated", "prediction"].includes(section.kind))
+        return includeEndpointTasks
+          ? [{ ...section, task_id: section.id }, endpointTask(section)]
+          : [{ ...section, task_id: section.id }];
       if (section.kind !== "endpoint" || tables.length < 2)
         return [{ ...section, task_id: section.id }];
       return [
@@ -259,8 +274,70 @@
     return { data, failures };
   }
 
+  const endpointLabel = new RegExp(
+    String.raw`\b(?:EC|LC|IC|LD)\s*50\b|\b(?:NOEC|LOEC|NOAEL|LOAEL|BMD)\b|growth inhibition|development inhibition|mortality|surviv(?:al|orship)|lethality|성장\s*저해|발달\s*저해|생존|치사`,
+    "i",
+  );
+  function hasDirectEndpointValues(analyses, section) {
+    const pages = Array.isArray(section.output_pages)
+      ? new Set(section.output_pages)
+      : null;
+    return (analyses || []).some(
+      (analysis) =>
+        (analysis.extraction_task === section.id ||
+          analysis.extraction_task?.startsWith(`${section.id}::pages:`) ||
+          analysis.section === `${section.id} ${section.title}`) &&
+        (!pages || pages.has(Number(analysis.source_page))) &&
+        (analysis.values || []).some((value) =>
+          endpointLabel.test(String(value?.label || "")),
+        ),
+    );
+  }
+
   function retryPlan(data, rows) {
     const review = data.review_structure === true;
+    // 예전 버전에서 통합 분석만 성공해 결과 행이 비었던 저장본을 보완합니다.
+    // 직접 측정 endpoint가 분석값에 보이는 절만 추가하며 기존 분석은 지우지 않습니다.
+    const missingEndpointTasks =
+      !review &&
+      data.meta?.status === "complete" &&
+      !data.meta?.failed_sections?.length &&
+      !data.meta?.failed_tasks?.length &&
+      Array.isArray(data.meta?.section_tasks)
+        ? (data.results_sections || [])
+            .filter((section) =>
+              ["integrated", "prediction"].includes(section.kind),
+            )
+            .filter((section) =>
+              data.meta.section_tasks.some(
+                (task) => task?.task_id === section.id,
+              ),
+            )
+            .filter(
+              (section) =>
+                !data.meta.section_tasks.some(
+                  (task) => task?.task_id === `${section.id}::endpoint`,
+                ) &&
+                !(rows || []).some(
+                  (row) =>
+                    row.extraction_task === section.id ||
+                    row.extraction_task?.startsWith(`${section.id}::`) ||
+                    row.section === `${section.id} ${section.title}`,
+                ) &&
+                hasDirectEndpointValues(data.analyses, section),
+            )
+            .map(endpointTask)
+        : [];
+    if (missingEndpointTasks.length)
+      return {
+        pendingReviewReferences: false,
+        pendingReviewFindings: false,
+        canRetry: true,
+        tasks: copy(missingEndpointTasks),
+        retainedRows: (rows || []).slice(),
+        retainedAnalyses: (data.analyses || []).slice(),
+        retainedStudies: (data.reviewed_studies || []).slice(),
+      };
     const pendingReviewReferences =
       review &&
       ((data.meta?.failed_sections || []).includes("references") ||
@@ -289,7 +366,11 @@
     const definitions = data.meta?.section_tasks;
     if (Array.isArray(definitions)) {
       const roots = new Map(
-        sectionTasks(sourceSections).map((task) => [task.task_id, task]),
+        (
+          review
+            ? sectionTasks(sourceSections)
+            : tasks(sourceSections, { includeEndpointTasks: true })
+        ).map((task) => [task.task_id, task]),
       );
       const ignored = new Set([
         "task_id",
@@ -486,7 +567,9 @@
   }
   globalThis.FishExtraction = Object.freeze({
     tasks,
+    endpointTask,
     splitTask,
+    hasDirectEndpointValues,
     resultRows,
     tableData,
     mergeFigureRetry,

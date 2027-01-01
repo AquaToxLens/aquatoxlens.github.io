@@ -169,6 +169,39 @@ function workspace() {
   };
 }
 
+function completedIntegratedWorkspace() {
+  const initial = workspace();
+  const section = {
+    id: "3",
+    title: "Results",
+    kind: "integrated",
+    pages: [2, 3],
+    figures: ["Fig. 3"],
+    tables: [],
+  };
+  initial.data[PAPER].results_sections = [section];
+  initial.data[PAPER].analyses = [
+    {
+      group_id: "G1",
+      section: "3 Results",
+      extraction_task: "3",
+      source_page: 2,
+      source_text: "The EC50 was 2.69 mg/L.",
+      values: [{ label: "SMX EC50", value: "2.69 mg/L" }],
+    },
+  ];
+  initial.data[PAPER].meta = {
+    ...initial.data[PAPER].meta,
+    status: "complete",
+    failed_sections: [],
+    failed_tasks: [],
+    section_tasks: [{ ...section, task_id: "3" }],
+  };
+  initial.papers[PAPER].nrows = 0;
+  initial.rows[PAPER] = [];
+  return initial;
+}
+
 function outputFor(label) {
   // 실제 압축 응답 형식도 앱의 열/행 복원과 통계 정규화를 통과시킵니다.
   return {
@@ -238,6 +271,159 @@ test("an incomplete task is split without repeating successful tables and finish
   );
 });
 
+test("a completed analysis-only paper adds endpoint rows without repeating analysis, Figure, or external lookups", async () => {
+  const initial = completedIntegratedWorkspace();
+  const run = await harness(initial, [
+    { target: "3", output: pageOutput("SMX EC50", 2, 2.69) },
+  ]);
+  assert.equal(await run.run(), "complete");
+  const saved = run.stored();
+  assertPreserved(initial, saved);
+  assert.equal(run.requests.length, 1);
+  assert.match(run.requests[0].prompt, /separate endpoint-row pass/);
+  assert.equal(run.unexpected.figures, 0);
+  assert.equal(run.unexpected.external, 0);
+  assert.equal(saved.rows[PAPER].length, 1);
+  assert.equal(saved.rows[PAPER][0].extraction_task, "3::endpoint");
+  assert.deepEqual(plain(saved.data[PAPER].meta.failed_tasks), []);
+  assert.equal(
+    saved.data[PAPER].meta.section_tasks.some(
+      (task) => task.task_id === "3::endpoint",
+    ),
+    true,
+  );
+});
+
+test("an empty endpoint response remains partial when analysis already contains EC50 values", async () => {
+  const initial = completedIntegratedWorkspace();
+  const run = await harness(initial, [
+    { target: "3", output: { columns: [], rows: [] } },
+  ]);
+  assert.equal(await run.run(), "partial");
+  const saved = run.stored();
+  assertPreserved(initial, saved);
+  assert.equal(saved.rows[PAPER].length, 0);
+  assert.deepEqual(plain(saved.data[PAPER].meta.failed_sections), ["3"]);
+  assert.deepEqual(plain(saved.data[PAPER].meta.failed_tasks), [
+    "3::endpoint",
+  ]);
+  assert.equal(
+    saved.data[PAPER].meta.api_calls.length,
+    initial.data[PAPER].meta.api_calls.length + 1,
+  );
+});
+
+test("new integrated extraction schedules endpoint rows only after the analysis reports direct toxicity values", async () => {
+  const initial = workspace();
+  initial.papers = {};
+  initial.data = {};
+  initial.rows = {};
+  const overview = {
+    publication: {
+      title: "Integrated toxicity test",
+      doi: "10.0000/retry-fixture",
+      paper_type: "Original research article",
+      study_type: "research",
+    },
+    toxicants: [],
+    organisms: [],
+    groups: [],
+    methods_pages: [1],
+    results_sections: [
+      { id: "3", title: "Results", kind: "integrated", pages: [2, 3] },
+    ],
+    review_sections: [],
+    figures: [],
+    tables: [],
+    supplementary: [],
+    evidence: [],
+  };
+  const value = {
+    group_id: "G1",
+    group: "Integrated",
+    method: "Heatmap",
+    title: "EC50 summary",
+    variables: "growth inhibition",
+    key_findings: ["EC50 reported"],
+    values: [{ label: "SMX EC50", value: "2.69 mg/L" }],
+    source_page: 2,
+    source_text: "The EC50 was 2.69 mg/L.",
+  };
+  const run = await harness(
+    initial,
+    [
+      { target: "unexpected-overview", output: overview },
+      { target: "3", output: { analyses: [value] } },
+      { target: "3", output: pageOutput("SMX EC50", 2, 2.69) },
+    ],
+    { graph: false, figures: false, external: false },
+  );
+  assert.equal(await run.app.extract(null), "complete");
+  assert.equal(run.requests.length, 3);
+  assert.match(run.requests[2].prompt, /separate endpoint-row pass/);
+  const saved = run.stored();
+  const id = Object.keys(saved.data)[0];
+  assert.equal(saved.rows[id].length, 1);
+  assert.equal(saved.data[id].analyses.length, 1);
+  assert.equal(saved.rows[id][0].extraction_task, "3::endpoint");
+  assert.equal(run.unexpected.figures, 0);
+  assert.equal(run.unexpected.external, 0);
+});
+
+test("new pure PCA extraction stays at one analysis call without endpoint charges", async () => {
+  const initial = workspace();
+  initial.papers = {};
+  initial.data = {};
+  initial.rows = {};
+  const overview = {
+    publication: {
+      title: "Pure PCA test",
+      doi: "10.0000/retry-fixture",
+      paper_type: "Original research article",
+      study_type: "research",
+    },
+    toxicants: [],
+    organisms: [],
+    groups: [],
+    methods_pages: [1],
+    results_sections: [
+      { id: "3", title: "PCA", kind: "integrated", pages: [2] },
+    ],
+    review_sections: [],
+    figures: [],
+    tables: [],
+    supplementary: [],
+    evidence: [],
+  };
+  const run = await harness(
+    initial,
+    [
+      { target: "unexpected-overview", output: overview },
+      {
+        target: "3",
+        output: {
+          analyses: [
+            {
+              group_id: "G1",
+              method: "PCA",
+              values: [{ label: "PC1 variance", value: "55%" }],
+              source_page: 2,
+              source_text: "PC1 explains 55% of variance.",
+            },
+          ],
+        },
+      },
+    ],
+    { graph: false, figures: false, external: false },
+  );
+  assert.equal(await run.app.extract(null), "complete");
+  assert.equal(run.requests.length, 2);
+  const saved = run.stored();
+  const id = Object.keys(saved.data)[0];
+  assert.equal(saved.rows[id].length, 0);
+  assert.equal(saved.data[id].analyses.length, 1);
+});
+
 test("a cancelled split task resumes only its pending leaf and preserves completed sibling rows", async () => {
   const initial = workspace();
   const first = await harness(initial, [
@@ -299,6 +485,7 @@ async function harness(
     focused = true,
     graph = true,
     figures = true,
+    external = true,
     sourcePages,
     fingerprint = HASH,
     beforeCall,
@@ -342,8 +529,10 @@ async function harness(
             : id === "graph"
               ? graph
               : id === "figs"
-                ? figures
-                : ["figs", "external"].includes(id),
+              ? figures
+            : id === "external"
+              ? external
+              : false,
         value: "",
         textContent: "",
         innerHTML: "",
@@ -675,7 +864,7 @@ for (const interruption of ["cancelled", "rate_limited"]) {
       "reported zero must survive model output decoding",
     );
     assert.equal(table3.verification_status, "미검증");
-    assert.equal(table3.extraction_prompt_version, "fish-openai-v6.4");
+    assert.equal(table3.extraction_prompt_version, "fish-openai-v6.5");
     assert.equal(
       partial.data[PAPER].meta.retry_history.length,
       1,
@@ -724,7 +913,7 @@ for (const interruption of ["cancelled", "rate_limited"]) {
       1,
     );
     const meta = complete.data[PAPER].meta;
-    assert.equal(meta.latest_prompt_version, "fish-openai-v6.4");
+    assert.equal(meta.latest_prompt_version, "fish-openai-v6.5");
     assert.equal(meta.retry_history.length, 2);
     assert.deepEqual(plain(meta.retry_history.map((run) => run.tasks)), [
       [TASK3, TASK4],
@@ -753,7 +942,7 @@ for (const interruption of ["cancelled", "rate_limited"]) {
     assert.equal(meta.api_calls[1].context_mode, "old-explicit-context");
     assert.equal(meta.api_calls[1].run_started_at, "2026-12-19T00:00:00Z");
     for (const call of meta.api_calls.slice(2))
-      assert.equal(call.prompt_version, "fish-openai-v6.4");
+      assert.equal(call.prompt_version, "fish-openai-v6.5");
     assert.deepEqual(
       plain(meta.api_calls.slice(2).map((call) => call.context_mode)),
       ["focused-pages", "focused-pages", "full-text"],

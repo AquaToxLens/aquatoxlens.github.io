@@ -422,7 +422,7 @@ test("malformed figure decisions on redo retain previous verified images and res
   assert.equal(after.meta.figure_retry_failures[0].label, "Fig. 1");
   assert.equal(after.meta.prompt_version, "original-body-prompt");
   assert.equal(after.meta.context_mode, "full-text");
-  assert.equal(after.meta.figure_prompt_version, "fish-openai-v6.4");
+  assert.equal(after.meta.figure_prompt_version, "fish-openai-v6.5");
   assert.equal(after.meta.figure_context_mode, "figure-pages");
   assert.equal(after.meta.figure_api_calls.length, 4);
   assert.deepEqual(
@@ -430,7 +430,7 @@ test("malformed figure decisions on redo retain previous verified images and res
     initial.data[ID].meta.figure_api_calls[0],
   );
   for (const call of after.meta.figure_api_calls.slice(1)) {
-    assert.equal(call.prompt_version, "fish-openai-v6.4");
+    assert.equal(call.prompt_version, "fish-openai-v6.5");
     assert.equal(call.context_mode, "figure-pages");
     assert.ok(Number.isFinite(Date.parse(call.run_started_at)));
   }

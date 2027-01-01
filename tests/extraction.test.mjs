@@ -383,6 +383,93 @@ test("non-endpoint analyses are not split merely because they cite multiple tabl
   assert.deepEqual(plain(tasks[0].figures), input.figures);
 });
 
+test("integrated findings add a separate endpoint task only after endpoint evidence is found", () => {
+  const section = frozen({
+    id: "3",
+    title: "Results",
+    kind: "integrated",
+    pages: [8, 9, 10],
+    figures: ["Figure 1"],
+  });
+  assert.deepEqual(plain(extraction.tasks([section]).map((task) => task.task_id)), [
+    "3",
+  ]);
+  assert.deepEqual(
+    plain(
+      extraction
+        .tasks([section], { includeEndpointTasks: true })
+        .map((task) => task.task_id),
+    ),
+    ["3", "3::endpoint"],
+  );
+  const extra = extraction.endpointTask(section);
+  assert.equal(extra.kind, "endpoint");
+  assert.equal(extra.part, "endpoint");
+  assert.deepEqual(plain(extra.pages), [8, 9, 10]);
+  assert.equal(section.kind, "integrated");
+});
+
+test("a complete legacy analysis with direct EC50 values offers only the missing endpoint task", () => {
+  const section = frozen({
+    id: "3",
+    title: "Results",
+    kind: "integrated",
+    pages: [8, 9, 10, 11],
+  });
+  const analysis = frozen({
+    extraction_task: "3",
+    section: "3 Results",
+    source_page: 8,
+    values: [{ label: "SMX EC50", value: "2.69 mg/L" }],
+  });
+  const data = frozen({
+    results_sections: [section],
+    analyses: [analysis],
+    meta: {
+      status: "complete",
+      failed_sections: [],
+      failed_tasks: [],
+      section_tasks: [{ ...section, task_id: "3" }],
+    },
+  });
+  const plan = extraction.retryPlan(data, frozen([]));
+  assert.equal(plan.canRetry, true);
+  assert.deepEqual(plain(plan.tasks.map((task) => task.task_id)), [
+    "3::endpoint",
+  ]);
+  assert.deepEqual(plain(plan.retainedAnalyses), [plain(analysis)]);
+  assert.deepEqual(plain(plan.retainedRows), []);
+  assert.equal(extraction.hasDirectEndpointValues(data.analyses, section), true);
+  assert.equal(
+    extraction.hasDirectEndpointValues(data.analyses, {
+      ...section,
+      output_pages: [9, 10],
+    }),
+    false,
+  );
+});
+
+test("pure PCA without toxicity endpoint does not trigger a paid results retry", () => {
+  const section = { id: "3", title: "PCA", kind: "integrated", pages: [8] };
+  const data = {
+    results_sections: [section],
+    analyses: [
+      {
+        section: "3 PCA",
+        extraction_task: "3",
+        values: [{ label: "PC1 explained variance", value: "55%" }],
+      },
+    ],
+    meta: {
+      status: "complete",
+      failed_sections: [],
+      failed_tasks: [],
+      section_tasks: [{ ...section, task_id: "3" }],
+    },
+  };
+  assert.equal(extraction.retryPlan(data, []).canRetry, false);
+});
+
 test("task-aware retry replaces only the failed task and preserves successful task objects", () => {
   const data = frozen({
     results_sections: sections(),

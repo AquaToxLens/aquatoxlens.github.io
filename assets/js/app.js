@@ -1,5 +1,5 @@
 {
-  const PROMPT_VERSION = "fish-openai-v6.4";
+  const PROMPT_VERSION = "fish-openai-v6.5";
   const $ = (id) => document.getElementById(id);
   const esc = (v) =>
     String(v ?? "").replace(
@@ -1712,6 +1712,10 @@ Target: results subsection ${sec.id} "${sec.title}" (figures: ${(sec.figures || 
 Use the Methods for units and conditions. ${sec.part === "text" ? "Extract narrative findings and figure evidence only; cited table cells are handled by separate tasks." : sec.part === "table" ? `Extract values only from ${sec.target_table}, associated with this subsection.` : "Extract results only for this subsection, including values in the tables it cites."}
 ${outputScope(sec)}
 Keep the measured generation/life-stage cohort and its own exposure history attached to each finding. Use the corresponding organism_id and group_id; an offspring outcome is not automatically a directly exposed parental outcome. Preserve the context above, including clean-medium observation, rather than copying an unlabelled group duration.`;
+    const directEndpointGuide =
+      sec.part === "endpoint"
+        ? "\nThis is a separate endpoint-row pass for a section that also has integrated or predictive analyses. Extract directly measured toxicity endpoints (including EC50, survival, growth, development and no-effect findings) as result rows, even when summarized in a heatmap. The separate analyses task already preserves PCA, clustering and model summaries. Do not replace direct endpoint rows with analysis summaries or repeat a result merely because it appears in text and a figure.\n"
+        : "";
     if (sec.kind === "integrated" || sec.kind === "prediction")
       return `${head}
 Return {"analyses":[{"group_id":"G1","group":"Integrated|Prediction","method":"PCA|IBR|Heatmap|Correlation|Clustering|MLR|Random forest|XGBoost|Decision tree|SVM|ANN|GBM|k-NN|PLS|Logistic regression|QSAR|SSD|Other","title":"","variables":"","key_findings":["(Korean)"],"values":[{"label":"","value":""}],"figure_table":"","source_page":1,"source_line":null,"source_text":""}]}
@@ -1719,7 +1723,7 @@ Return {"analyses":[{"group_id":"G1","group":"Integrated|Prediction","method":"P
 
 ARTICLE TEXT:
 ${doc.text}`;
-    return `${head}
+    return `${head}${directEndpointGuide}
 Return compact JSON {"evidence":[{"id":"E1","source_page":1,"source_text":"verbatim shared quote","figure_table":"Fig. 1","evidence_sources":[]}],"columns":["endpoint","mean","se","evidence_id",...],"rows":[["RBC",230.5,14.3,"E1",...],...]}. Allowed columns and meanings: ${JSON.stringify(resultRowTemplate)}. The additional transport-only column evidence_id references one entry in evidence.
 Use only columns needed by this task. List each column name once. Each row MUST have exactly the same number of values in the same column order; use null for a missing cell. Nested evidence arrays/objects are cells. Do not repeat field names in each row. Preserve all reported values, controls, source locations and statistic types.
 - Reduce repetition, never coverage: put a shared source quote/caption and its evidence_sources in evidence once, and reference it with evidence_id in every applicable row. Shared entries may contain only id, source_text, source_page, source_line, figure_table, value_source, evidence_sources, missing_reason, graph_uncertainty, graph_details. Do not put result numbers, treatment identities, n, significance or statistic types in shared fields. Each row keeps its own numbers and comparison-specific evidence. Only reuse evidence when it truly supports every referenced row; distinct or conflicting claims need distinct entries. Shared fields are expanded into each row before saving; any explicit row field, even null, overrides the shared field, so OMIT a column entirely when it is shared for all rows. Keep quotes short (maximum 300 characters). Omit unused columns and do not repeat all-empty statistic fields.
@@ -2410,7 +2414,7 @@ ${doc.text}`;
                   ...(images ? { images } : {}),
                 },
               );
-              if (sec.kind === "integrated" || sec.kind === "prediction")
+              if (sec.kind === "integrated" || sec.kind === "prediction") {
                 checkOutputScope(requireArray(out, "analyses"), sec).forEach(
                   (a) =>
                     analyses.push({
@@ -2425,14 +2429,23 @@ ${doc.text}`;
                       extraction_prompt_version: PROMPT_VERSION,
                     }),
                 );
-              else
-                checkOutputScope(
+              } else {
+                const sectionRows = checkOutputScope(
                   FishExtraction.resultRows(
                     out,
                     Object.keys(resultRowTemplate),
                   ),
                   sec,
-                ).forEach((r) =>
+                );
+                if (
+                  sec.part === "endpoint" &&
+                  sectionRows.length === 0 &&
+                  FishExtraction.hasDirectEndpointValues(analyses, sec)
+                )
+                  throw new Error(
+                    "통합 분석에 직접 독성 결과가 있으나 결과 행이 비어 있습니다.",
+                  );
+                sectionRows.forEach((r) =>
                   rows.push(
                     FishStatistics.normalizeRow(
                       {
@@ -2449,6 +2462,7 @@ ${doc.text}`;
                     ),
                   ),
                 );
+              }
             }
             completedTasks.add(sec.task_id);
             step(st, si, "done");
@@ -2498,6 +2512,33 @@ ${doc.text}`;
         }
       };
       await work(); // 비용과 중지 동작을 예측하기 쉽도록 순차 처리합니다.
+      // 통합·예측 분석에서 직접 측정 endpoint가 발견된 절에만 결과 행 작업을 추가합니다.
+      // 복구로 분석 작업이 쪽별 분할되어도 endpoint는 원래 절 전체를 한 번만 처리합니다.
+      if (!review) {
+        const endpointTasks = sectionList
+          .filter((section) =>
+            ["integrated", "prediction"].includes(section.kind),
+          )
+          .filter(
+            (section) =>
+              !failed.includes(section.id) &&
+              FishExtraction.hasDirectEndpointValues(analyses, section) &&
+              !secs.some(
+                (task) => task.task_id === `${section.id}::endpoint`,
+              ),
+          )
+          .map(FishExtraction.endpointTask);
+        if (endpointTasks.length) {
+          secs.push(...endpointTasks);
+          st.push(
+            ...endpointTasks.map((task) => ({
+              t: `${task.id} ${task.title} · 독성 결과 행`,
+            })),
+          );
+          await checkpointProgress();
+          await work();
+        }
+      }
       if (review) {
         /* 인용 연구 ID 부여 → 참고문헌에서 저자·연도·제목·DOI 채우기 → 종합 결과 */
         const pendingStudies = studies.filter(
@@ -3005,10 +3046,16 @@ ${doc.text}`;
     if (!tabs.some(([k]) => k === S.tab)) S.tab = "pub";
     const doi = normDoi(pub.doi || p.doi);
     const mism = REVIEWT.has(ptype) !== rev;
+    const retryPlan = FishExtraction.retryPlan(d, rows);
+    const retryLabel =
+      d.meta?.status === "complete" &&
+      retryPlan.tasks.some((task) => task.part === "endpoint")
+        ? "누락된 결과 행 보완"
+        : "실패 구간만 재시도";
     const banner = mism
       ? `<div class="banner"><span>${pub.paper_type_source === "manual" ? `논문 유형을 <b>${esc(ptype)}</b>(으)로 바꿨습니다. 화면 구성이 달라지므로 <b>재추출이 필요</b>합니다.` : `이 논문은 <b>${esc(ptype)}</b>이지만 리뷰 전용 구조가 생기기 전(${esc(d.meta?.extracted || "")})에 원저와 같은 구조로 추출되었습니다. 그대로 두었으며, PDF를 다시 올려 재추출하면 Reviewed studies·Integrated findings로 바뀝니다.`}</span><button id="again2">PDF로 다시 추출</button></div>`
       : "";
-    sh.innerHTML = `<div class="head"><h2>${esc(pub.title || p.title)}</h2><div class="meta">${esc(show(pub.authors))}</div><div class="meta">${t(pub.journal)} · ${t(pub.year)}${doi ? ` · <a href="https://doi.org/${esc(doi)}">doi:${esc(doi)}</a>` : ""} · <span class="ptype">${esc(ptype)}</span> · 추출 ${esc(d.meta?.extracted)} · ${esc(d.meta?.file_name)}</div><div class="hbtn"><button id="redo">그림·표 다시 추출</button><button id="again">PDF로 다시 추출</button>${FishExtraction.retryPlan(d, S.rows[p.id] || []).canRetry ? '<button id="retryFailed">실패 구간만 재시도</button>' : ""}<button id="enrich">${externalNeedsRetry(d) ? "외부 DB 다시 조회" : "외부 DB 조회"}</button><button id="del">이 논문 삭제</button></div>${stageNotices(d)}${banner}</div>
+    sh.innerHTML = `<div class="head"><h2>${esc(pub.title || p.title)}</h2><div class="meta">${esc(show(pub.authors))}</div><div class="meta">${t(pub.journal)} · ${t(pub.year)}${doi ? ` · <a href="https://doi.org/${esc(doi)}">doi:${esc(doi)}</a>` : ""} · <span class="ptype">${esc(ptype)}</span> · 추출 ${esc(d.meta?.extracted)} · ${esc(d.meta?.file_name)}</div><div class="hbtn"><button id="redo">그림·표 다시 추출</button><button id="again">PDF로 다시 추출</button>${retryPlan.canRetry ? `<button id="retryFailed">${retryLabel}</button>` : ""}<button id="enrich">${externalNeedsRetry(d) ? "외부 DB 다시 조회" : "외부 DB 조회"}</button><button id="del">이 논문 삭제</button></div>${stageNotices(d)}${banner}</div>
   <nav class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" class="${S.tab === k ? "sel" : ""}">${l}</button>`).join("")}</nav><div id="pane" class="pane"></div>`;
     $("del").onclick = async () => {
       if (!S.storageReady || isWorking()) return;
