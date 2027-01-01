@@ -14,6 +14,10 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const BODY_LIMIT = 26 * 1024 * 1024;
 // 정적 파일의 명시적 허용 목록: .env와 서버 코드는 절대 제공하지 않습니다.
 const PUBLIC_FILES = new Map([
+  [
+    "/assets/js/standards.js",
+    ["assets/js/standards.js", "text/javascript; charset=utf-8"],
+  ],
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/index.html", ["index.html", "text/html; charset=utf-8"]],
   [
@@ -37,6 +41,10 @@ const PUBLIC_FILES = new Map([
     ["assets/js/review-links.js", "text/javascript; charset=utf-8"],
   ],
   ["/assets/js/app.js", ["assets/js/app.js", "text/javascript; charset=utf-8"]],
+  [
+    "/assets/js/figure-quality.js",
+    ["assets/js/figure-quality.js", "text/javascript; charset=utf-8"],
+  ],
   [
     "/assets/js/statistics.js",
     ["assets/js/statistics.js", "text/javascript; charset=utf-8"],

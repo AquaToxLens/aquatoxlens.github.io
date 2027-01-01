@@ -7,11 +7,11 @@
 (function (root) {
   "use strict";
 
-  const VERSION = "2026-12-29.2";
+  const VERSION = "2027-01-01.1";
   const IDENTITY = [1, 0, 0, 1, 0, 0];
   const LIMITS = Object.freeze({
     panels: 16,
-    series: 12,
+    series: 64,
     points: 100,
     ticks: 30,
   });

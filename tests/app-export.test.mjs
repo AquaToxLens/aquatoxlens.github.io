@@ -12,6 +12,7 @@ const [
   conditionsSource,
   sourceAuditSource,
   reviewLinksSource,
+  standardsSource,
 ] = await Promise.all(
   [
     "app.js",
@@ -21,7 +22,10 @@ const [
     "conditions.js",
     "source-audit.js",
     "review-links.js",
-  ].map((file) => readFile(new URL(`../assets/js/${file}`, import.meta.url), "utf8")),
+    "standards.js",
+  ].map((file) =>
+    readFile(new URL(`../assets/js/${file}`, import.meta.url), "utf8"),
+  ),
 );
 
 function harness(workspace) {
@@ -66,6 +70,7 @@ function harness(workspace) {
   vm.runInContext(conditionsSource, context);
   vm.runInContext(sourceAuditSource, context);
   vm.runInContext(reviewLinksSource, context);
+  vm.runInContext(standardsSource, context);
   vm.runInContext(
     appSource.slice(0, appSource.indexOf(marker)) +
       "\n globalThis.__app = {S,hydrate,tables,exportCsv,exportJson,spCols,casInfo,captureDomesticReference,photoFig,vendorCard,speciesCard,prodTable,kosisTable,ghsCard,koshaCard,tabTox,tabExp,tabSrc,externalLookupCard,periodRows,reviewStudyCell,reviewLinkCard,graphStageNote,statisticCell,figLabels};\n}",
@@ -249,8 +254,9 @@ test("JSON applies current statistical review rules consistently with CSV and Ex
   const json = JSON.parse(
     app.downloads.find((file) => file.name.endsWith(".json")).data,
   );
-  const csv = app.downloads.find((file) => file.name.endsWith(".csv")).data
-    .replace(/^\uFEFF/, "")
+  const csv = app.downloads
+    .find((file) => file.name.endsWith(".csv"))
+    .data.replace(/^\uFEFF/, "")
     .split("\r\n")
     .map((line) =>
       Array.from(line.matchAll(/(?:^|,)"((?:[^"]|"")*)"/g), (match) =>
@@ -1183,6 +1189,10 @@ function snapshotFixture(value) {
           page: `https://example.org/record-${value}`,
           license: "CC BY 4.0",
           source: "GBIF",
+          matched_scientific_name: "Oreochromis niloticus",
+          license_url: "https://creativecommons.org/licenses/by/4.0/",
+          image_kind: "photograph",
+          image_kind_evidence: "Source labels this as a photograph",
         },
         kosis: {
           scope: "statistical_variety_group",
@@ -1649,6 +1659,10 @@ test("외부 한국명과 사진 출처는 논문 일반명을 바꾸지 않고 
       author: "Test",
       license: "CC BY",
       selection_basis: "학명 일치",
+      matched_scientific_name: name,
+      license_url: "https://creativecommons.org/licenses/by/4.0/",
+      image_kind: "photograph",
+      image_kind_evidence: "Source photograph metadata",
     },
   };
   const app = harness(w),

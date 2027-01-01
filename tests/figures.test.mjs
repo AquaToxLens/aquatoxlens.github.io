@@ -1370,3 +1370,24 @@ test("잘못된 관측 상태는 확정하지 않고 unknown으로 보존하며 
     plain(normalized),
   );
 });
+
+test("all twenty pathway series survive normalization without a twelve-series cutoff", () => {
+  const input = {
+    panels: [
+      {
+        id: "D",
+        plot_type: "bar",
+        series: Array.from({ length: 20 }, (_, i) => ({
+          label: `Pathway ${i + 1}`,
+          points: [
+            { x: "Treatment", value: i + 1, reading_status: "estimated" },
+          ],
+        })),
+      },
+    ],
+  };
+  const result = figures.normalizeStructure(input);
+  assert.equal(result.panels[0].series.length, 20);
+  assert.equal(result.panels[0].series[19].label, "Pathway 20");
+  assert.equal(result.truncated, false);
+});

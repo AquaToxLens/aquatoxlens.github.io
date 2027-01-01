@@ -5,6 +5,7 @@ import {
   nameKey,
   textValue,
 } from "./external-http.mjs";
+import { photoKind } from "./photo-policy.mjs";
 
 const WIKI_API = "https://en.wikipedia.org/w/api.php";
 const DATA_API = "https://www.wikidata.org/w/api.php";
@@ -243,7 +244,8 @@ export async function lookupWikimediaSpecies(
       url: endpoint(COMMONS_API, {
         action: "query",
         titles: files.map((file) => `File:${file}`).join("|"),
-        prop: "imageinfo",
+        prop: "imageinfo|categories",
+        cllimit: 50,
         iiprop: "url|size|mime|extmetadata",
         iiurlwidth: 800,
         iiextmetadatafilter:
@@ -269,6 +271,12 @@ export async function lookupWikimediaSpecies(
           const meta = info.extmetadata || {},
             license = plain(meta.LicenseShortName?.value, 100),
             licenseURL = plain(meta.LicenseUrl?.value, 500);
+          const kind = photoKind({
+            title: file,
+            description: plain(meta.ImageDescription?.value),
+            categories: list(row.categories).map((x) => x.title),
+          });
+          if (kind.image_kind !== "photograph") continue;
           const cc = reusableCC(licenseURL);
           const pd =
             /^public domain$/i.test(license) &&
@@ -300,6 +308,7 @@ export async function lookupWikimediaSpecies(
           return {
             status: "ok",
             photo: {
+              ...kind,
               url,
               original_url: imageURL(info.url),
               author,
@@ -313,14 +322,14 @@ export async function lookupWikimediaSpecies(
               width: info.width,
               height: info.height,
               selected_file: file,
-              note: `원본 제목: ${file}. 외부 자료의 대표 종 이미지입니다. 사진 또는 도해일 수 있으며 논문 시험 개체의 사진이 아닙니다. 이미지별 저작자·이용조건과 전체 구도를 보존합니다.`,
+              note: `원본 제목: ${file}. 메타데이터에서 사진으로 확인한 종 이미지이며 논문 시험 개체의 사진이 아닙니다. 이미지별 저작자·이용조건과 전체 구도를 보존합니다.`,
             },
           };
         }
         return {
           status: "notfound",
           reason:
-            "대표 이미지 후보에서 표시 가능한 이미지와 사진별 공개 이용조건을 함께 확인하지 못했습니다.",
+            "대표 이미지 후보에서 실제 사진 여부·학명·사진별 공개 이용조건을 함께 확인하지 못했습니다. 도해와 미확인 이미지는 표시하지 않습니다.",
         };
       },
     },

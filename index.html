@@ -4,7 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>AquaToxLens</title>
-    <link rel="icon" type="image/png" href="assets/images/aquatoxlens-logo.png" />
+    <link
+      rel="icon"
+      type="image/png"
+      href="assets/images/aquatoxlens-logo.png"
+    />
     <meta
       name="description"
       content="수생독성 논문의 물질·시험생물·노출조건·독성 결과를 원문 근거와 함께 추출합니다. 외부 DB 조회값을 구분해 보여 주고 Excel, CSV, JSON으로 내보냅니다."
@@ -118,6 +122,12 @@
               <input type="checkbox" id="external" />
               추출 후 외부 DB 조회
             </label>
+            <label
+              title="Figure 저장 시 최종 이미지를 검사하고 필요하면 한 번 보정합니다. 그림당 API 호출이 최대 2회 추가됩니다."
+            >
+              <input type="checkbox" id="figureQuality" />
+              잘린 Figure 자동 검사·보정 (추가 API 사용)
+            </label>
           </div>
           <div class="uprow">
             <button class="pri" id="run" type="button" disabled>
@@ -230,11 +240,13 @@
     <script src="assets/js/config.js?v=20261229.4"></script>
     <script src="assets/js/client.js?v=20261229.4"></script>
     <script src="assets/js/statistics.js?v=20261229.4"></script>
-    <script src="assets/js/figures.js?v=20261229.5"></script>
+    <script src="assets/js/figures.js?v=20270101.1"></script>
+    <script src="assets/js/figure-quality.js?v=20270101.1"></script>
     <script src="assets/js/extraction.js?v=20261229.4"></script>
     <script src="assets/js/conditions.js?v=20261229.4"></script>
     <script src="assets/js/source-audit.js?v=20261229.4"></script>
     <script src="assets/js/review-links.js?v=20261229.4"></script>
-    <script src="assets/js/app.js?v=20261229.5"></script>
+    <script src="assets/js/standards.js?v=20270101.1"></script>
+    <script src="assets/js/app.js?v=20270101.1"></script>
   </body>
 </html>

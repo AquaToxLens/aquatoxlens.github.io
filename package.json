@@ -10,6 +10,6 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env server/index.mjs",
     "test": "node --test tests/*.test.mjs evaluation/*.test.mjs",
-    "check": "node --check assets/js/review-links.js && node --check assets/js/source-audit.js && node --check assets/js/conditions.js && node --check assets/js/extraction.js && node --check assets/js/statistics.js && node --check assets/js/figures.js && node --check assets/js/app.js && node --check assets/js/client.js && node --check server/index.mjs"
+    "check": "node --check assets/js/figure-quality.js && node --check assets/js/standards.js && node --check assets/js/review-links.js && node --check assets/js/source-audit.js && node --check assets/js/conditions.js && node --check assets/js/extraction.js && node --check assets/js/statistics.js && node --check assets/js/figures.js && node --check assets/js/app.js && node --check assets/js/client.js && node --check server/index.mjs"
   }
 }

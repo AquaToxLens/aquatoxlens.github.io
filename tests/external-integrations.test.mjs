@@ -951,6 +951,7 @@ test("GBIF photo requires exact species identity and photo-specific open license
               {
                 type: "StillImage",
                 identifier: "https://example.org/right.jpg",
+                title: "Photograph of Test species",
                 license: "https://creativecommons.org/licenses/by/4.0/",
                 creator: "Photo author",
               },

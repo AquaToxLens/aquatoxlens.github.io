@@ -8,6 +8,7 @@ import {
 } from "./external-http.mjs";
 import { lookupKosis } from "./providers-domestic.mjs";
 import { lookupWikimediaSpecies } from "./providers-wikimedia.mjs";
+import { photoKind } from "./photo-policy.mjs";
 
 /** 명명자 표기는 조회어에서만 분리합니다. 약칭·불명확한 종을 완전한 학명으로 추측하지 않습니다. */
 export function parseSpeciesName(value) {
@@ -30,20 +31,29 @@ export function parseSpeciesName(value) {
 }
 
 // 기본 비교에서는 괄호·쉼표·공백 차이만 허용합니다.
-const authorityKey = (value) =>
-  nameKey(value).replace(/[(),\s]/g, "");
+const authorityKey = (value) => nameKey(value).replace(/[(),\s]/g, "");
 
 function authorityMatchBasis(reported, actual, soleExactCandidate) {
   if (!reported || !actual) return "";
   if (authorityKey(reported) === authorityKey(actual))
     return "exact authority; punctuation and whitespace normalized";
   if (!soleExactCandidate) return "";
-  const unwrapped = (value) => String(value).trim().replace(/^\((.*)\)$/, "$1");
+  const unwrapped = (value) =>
+    String(value)
+      .trim()
+      .replace(/^\((.*)\)$/, "$1");
   // 원문이 단일 성·연도만 적고 DB가 앞에 점이 붙은 이니셜만 추가한 경우에 한정합니다.
   // 원문에도 이니셜이 있거나 저자가 여럿이면 이를 제거해서 맞추지 않습니다.
-  const source = unwrapped(reported).match(/^([A-Z][A-Za-z'’-]+),?\s*([12]\d{3}[a-z]?)$/);
-  const provider = unwrapped(actual).match(/^(?:[A-Z]\.\s*){1,4}([A-Z][A-Za-z'’-]+),?\s*([12]\d{3}[a-z]?)$/);
-  return source && provider && nameKey(source[1]) === nameKey(provider[1]) && source[2] === provider[2]
+  const source = unwrapped(reported).match(
+    /^([A-Z][A-Za-z'’-]+),?\s*([12]\d{3}[a-z]?)$/,
+  );
+  const provider = unwrapped(actual).match(
+    /^(?:[A-Z]\.\s*){1,4}([A-Z][A-Za-z'’-]+),?\s*([12]\d{3}[a-z]?)$/,
+  );
+  return source &&
+    provider &&
+    nameKey(source[1]) === nameKey(provider[1]) &&
+    source[2] === provider[2]
     ? "reported initials omitted; same surname and year"
     : "";
 }
@@ -63,7 +73,8 @@ function checkGbif(payload, key, worms, reportedAuthority) {
       (row.acceptedUsage || row.usage)?.key !== accepted.key,
   );
   const alternatives = exactAlternatives.filter(
-    (row) => Number(row.diagnostics?.confidence) >= Number(diagnostics.confidence),
+    (row) =>
+      Number(row.diagnostics?.confidence) >= Number(diagnostics.confidence),
   );
   const authorityVerified =
     worms?.authority &&
@@ -72,14 +83,20 @@ function checkGbif(payload, key, worms, reportedAuthority) {
       (row) => nameKey(row.usage?.authorship) === nameKey(worms.authority),
     );
   const authorityBasis = reportedAuthority
-    ? authorityMatchBasis(reportedAuthority, usage.authorship, exact && !exactAlternatives.length)
+    ? authorityMatchBasis(
+        reportedAuthority,
+        usage.authorship,
+        exact && !exactAlternatives.length,
+      )
     : "";
   const authorityConflict = reportedAuthority && !authorityBasis;
   const conflict =
     worms?.valid_name &&
     nameKey(accepted.canonicalName) !== nameKey(worms.valid_name);
   if (
-    !exact || conflict || authorityConflict ||
+    !exact ||
+    conflict ||
+    authorityConflict ||
     (alternatives.length && (reportedAuthority || !authorityVerified))
   )
     return {
@@ -89,10 +106,16 @@ function checkGbif(payload, key, worms, reportedAuthority) {
         : conflict
           ? "WoRMS와 GBIF의 유효 학명이 일치하지 않습니다."
           : "정확한 학명 일치 또는 동명이종 구분을 확인하지 못했습니다.",
-      ...(authorityConflict ? { reason_code: "reported_authority_unverified" } : {}),
+      ...(authorityConflict
+        ? { reason_code: "reported_authority_unverified" }
+        : {}),
       candidates: [usage, ...alternatives.map((row) => row.usage)]
         .slice(0, 10)
-        .map((row) => ({ id: row.key, name: row.canonicalName, authority: row.authorship })),
+        .map((row) => ({
+          id: row.key,
+          name: row.canonicalName,
+          authority: row.authorship,
+        })),
     };
   return {
     status: "ok",
@@ -114,8 +137,16 @@ function checkGbif(payload, key, worms, reportedAuthority) {
 export async function lookupSpecies(name, lookup, env, signal) {
   const parsed = parseSpeciesName(name);
   if (!parsed) {
-    const skipped = statusRecord("WoRMS", name, "skipped", "조회 가능한 학명이 없습니다.");
-    return { data: { status: "skipped", scientific_name_reported: name }, lookups: [skipped] };
+    const skipped = statusRecord(
+      "WoRMS",
+      name,
+      "skipped",
+      "조회 가능한 학명이 없습니다.",
+    );
+    return {
+      data: { status: "skipped", scientific_name_reported: name },
+      lookups: [skipped],
+    };
   }
   const queryName = parsed.query,
     reportedAuthority = parsed.authority,
@@ -185,22 +216,23 @@ export async function lookupSpecies(name, lookup, env, signal) {
     reported_authority: reportedAuthority,
   };
   const worms = { ...wormsResponse, ...provenance };
-  const wormsAuthorityBasis = reportedAuthority && worms.status === "ok"
-    ? authorityMatchBasis(reportedAuthority, worms.raw?.authority, true)
-    : "";
+  const wormsAuthorityBasis =
+    reportedAuthority && worms.status === "ok"
+      ? authorityMatchBasis(reportedAuthority, worms.raw?.authority, true)
+      : "";
   if (wormsAuthorityBasis) worms.authority_match_basis = wormsAuthorityBasis;
-  if (
-    reportedAuthority && worms.status === "ok" &&
-    !wormsAuthorityBasis
-  ) {
+  if (reportedAuthority && worms.status === "ok" && !wormsAuthorityBasis) {
     worms.status = "ambiguous";
-    worms.reason = "논문에 보고된 명명자·연도와 WoRMS의 명명자가 일치하지 않습니다.";
+    worms.reason =
+      "논문에 보고된 명명자·연도와 WoRMS의 명명자가 일치하지 않습니다.";
     worms.reason_code = "reported_authority_unverified";
-    worms.candidates = [{
-      id: worms.raw?.AphiaID,
-      name: worms.raw?.scientificname,
-      authority: worms.raw?.authority,
-    }];
+    worms.candidates = [
+      {
+        id: worms.raw?.AphiaID,
+        name: worms.raw?.scientificname,
+        authority: worms.raw?.authority,
+      },
+    ];
   }
   lookups.push(worms);
   const w = worms.status === "ok" ? worms.raw : undefined;
@@ -244,12 +276,16 @@ export async function lookupSpecies(name, lookup, env, signal) {
       url: endpoint("https://api.gbif.org/v2/species/match", {
         scientificName: reportedAuthority
           ? `${queryName} ${reportedAuthority}`
-          : w?.authority ? `${queryName} ${w.authority}` : queryName,
+          : w?.authority
+            ? `${queryName} ${w.authority}`
+            : queryName,
         strict: true,
         verbose: true,
       }),
       // 문헌의 명명자와 WoRMS 대조는 캐시를 읽은 뒤 수행합니다.
-      transform(payload) { return { status: "ok", raw: payload }; },
+      transform(payload) {
+        return { status: "ok", raw: payload };
+      },
     },
     signal,
   );
@@ -264,19 +300,27 @@ export async function lookupSpecies(name, lookup, env, signal) {
   lookups.push(gbif);
   data.gbif = gbif;
   data.sources.push(gbif.source_url);
-  const authorityAllowed = !reportedAuthority || (
-    worms.status !== "ambiguous" && gbif.status !== "ambiguous" &&
-    (worms.status === "ok" || gbif.status === "ok")
-  );
+  const authorityAllowed =
+    !reportedAuthority ||
+    (worms.status !== "ambiguous" &&
+      gbif.status !== "ambiguous" &&
+      (worms.status === "ok" || gbif.status === "ok"));
   if (reportedAuthority) {
     data.authority_match_status = authorityAllowed ? "matched" : "unverified";
     if (authorityAllowed)
       data.authority_match_evidence = [worms, gbif]
-        .filter((record) => record.status === "ok" && record.authority_match_basis)
-        .map((record) => ({ provider: record.provider, match_basis: record.authority_match_basis }));
+        .filter(
+          (record) => record.status === "ok" && record.authority_match_basis,
+        )
+        .map((record) => ({
+          provider: record.provider,
+          match_basis: record.authority_match_basis,
+        }));
     if (!authorityAllowed) {
-      data.status = worms.status === "ambiguous" || gbif.status === "ambiguous"
-        ? "ambiguous" : worms.status;
+      data.status =
+        worms.status === "ambiguous" || gbif.status === "ambiguous"
+          ? "ambiguous"
+          : worms.status;
       data.accepted_scientific_name = "";
       data.taxonomic_match_status = "reported authority unverified";
       delete data.worms;
@@ -388,9 +432,14 @@ export async function lookupSpecies(name, lookup, env, signal) {
                   )
                     ? 20
                     : 0);
+                const kind = photoKind({ title: media.title, description });
+                if (kind.image_kind !== "photograph" || quality < 0) continue;
                 candidates.push({
                   quality,
                   photo: {
+                    ...kind,
+                    matched_scientific_name: gbif.scientific_name,
+                    accepted_scientific_name: gbif.accepted_scientific_name,
                     url: media.identifier,
                     author,
                     license: license.includes("/zero/")
@@ -473,7 +522,13 @@ export async function lookupSpecies(name, lookup, env, signal) {
   }
   data.kosis = authorityAllowed
     ? await lookupKosis(queryName, lookup, env, signal)
-    : statusRecord("KOSIS", name, "skipped", "보고된 명명자를 확인하지 못해 종 통계 연결을 건너뛰었습니다.", provenance);
+    : statusRecord(
+        "KOSIS",
+        name,
+        "skipped",
+        "보고된 명명자를 확인하지 못해 종 통계 연결을 건너뛰었습니다.",
+        provenance,
+      );
   lookups.push(data.kosis);
   return { data, lookups };
 }

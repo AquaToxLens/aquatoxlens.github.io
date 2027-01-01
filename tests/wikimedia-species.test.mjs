@@ -23,6 +23,7 @@ const image = (file, metadata = {}) => ({
       url: `https://upload.wikimedia.org/wikipedia/commons/a/ab/${file}`,
       descriptionurl: `https://commons.wikimedia.org/wiki/File:${file}`,
       extmetadata: {
+        ImageDescription: { value: "Photograph of the identified species" },
         Artist: { value: "<b>Photo Author</b>" },
         Credit: { value: "<a href='https://example.org'>Source Institute</a>" },
         LicenseShortName: { value: "CC BY-SA 4.0" },
@@ -254,7 +255,7 @@ test("GBIF fallback ranks whole-fish metadata above a person holding it, preserv
                 {
                   type: "StillImage",
                   identifier: "https://example.org/fish.jpg",
-                  title: "Whole fish lateral view",
+                  title: "Photograph of whole fish lateral view",
                   license: "https://creativecommons.org/licenses/by/4.0/",
                   creator: "B",
                 },
