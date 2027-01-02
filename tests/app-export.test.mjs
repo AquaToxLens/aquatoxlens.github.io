@@ -495,6 +495,23 @@ test("CAS candidates remain visible and exportable without becoming a confirmed 
   assert.equal(JSON.stringify(d), before);
 });
 
+test("team CAS card shows review status without substituting a subtype for administered form", () => {
+  const workspace = minimalWorkspace();
+  workspace.data["test-paper"].toxicants = [{
+    id: "T1",
+    name: "Cadmium",
+    subtype: "stable isotopes and CdCl2 containing Cd",
+    cas: "23100-12-1",
+    cas_source: "paper",
+  }];
+  const app = harness(workspace);
+  const html = app.tabTox(app.S.data["test-paper"]);
+  assert.match(html, /<dt>실제 투입 형태<\/dt><dd>미확인<\/dd>/);
+  assert.match(html, /CAS No\. 검토 상태/);
+  assert.match(html, /논문 번호 · 투입 형태 확인 보류/);
+  assert.match(html, /23100-12-1/);
+});
+
 test("CAS registry evidence is displayed and exported while all candidates stay unconfirmed", () => {
   const workspace = minimalWorkspace();
   const paper = workspace.data["test-paper"];

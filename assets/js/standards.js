@@ -1,13 +1,58 @@
 /* 팀 재채점 기준 v1의 표시·환산 규칙. 원문 객체와 기존 판정은 변경하지 않습니다. */
 (() => {
   "use strict";
-  const VERSION = "2027-01-01.1";
+  const VERSION = "2027-01-02.2";
   const PROTOCOL = "team-review-v1-2026-12-30";
   const text = (v) => (v == null ? "" : String(v).trim());
   const present = (v) =>
     !/^(?:|NR|NA|N\/A|미보고|미확인|해당 없음)$/i.test(text(v));
   const list = (v) => (Array.isArray(v) ? v : []);
   const flat = (v) => (Array.isArray(v) ? v.map(flat).join("; ") : text(v));
+  // CAS 형식과 검증 숫자는 물질 동일성의 증거가 아닙니다. 투입 형태는 원문·원출처로 별도 확인합니다.
+  function validCas(value) {
+    const cas = text(value);
+    if (!/^\d{2,7}-\d{2}-\d$/.test(cas)) return false;
+    const digits = cas.replace(/-/g, "");
+    let sum = 0;
+    for (let i = 0; i < digits.length - 1; i++)
+      sum += (digits.length - 1 - i) * Number(digits[i]);
+    return sum % 10 === Number(digits.at(-1));
+  }
+  function auditCas(x = {}) {
+    const reported = present(x.cas) ? text(x.cas) : null;
+    const administeredForm = present(x.administered_form)
+      ? text(x.administered_form)
+      : null;
+    const source = text(x.cas_source);
+    // 세부분류(subtype)는 물질군 또는 여러 시험물질의 설명일 수 있어 실제 투입 형태로 대체하지 않습니다.
+    return {
+      reported,
+      source: source || null,
+      administered_form: administeredForm,
+      format_valid: reported == null ? null : validCas(reported),
+      status:
+        reported == null
+          ? "unreported_pending"
+          : !validCas(reported)
+            ? "invalid_number"
+            : source !== "paper"
+              ? "candidate_pending"
+              : administeredForm
+                ? "paper_reported_form_unverified"
+                : "paper_reported_form_missing",
+      verified: false,
+      reason:
+        reported == null
+          ? "CAS 미보고는 번호가 없다는 확증이 아니므로 N/A로 채점하지 않습니다."
+          : !validCas(reported)
+            ? "CAS 형식 또는 검증 숫자가 맞지 않습니다."
+            : source !== "paper"
+              ? "논문 보고 번호가 아닌 후보이므로 투입 물질의 CAS로 확정하지 않습니다."
+              : administeredForm
+                ? "논문 보고 번호와 투입 형태를 보존했습니다. 실제 염·수화물·이성질체 등과 번호의 일치는 원문·원출처 대조가 필요합니다."
+                : "논문 보고 번호의 실제 투입 형태가 명시되지 않아 일치 여부를 보류합니다.",
+    };
+  }
   const number = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?";
   const exponent = (v) =>
     text(v)
@@ -129,6 +174,10 @@
       `([<>=≤≥]?\\s*${number})(?:\\s*(±|\\+/-|–|—|to|-)\\s*(${number}))?\\s*(${units})(?![A-Za-z/])`,
       "gi",
     );
+  // 숫자열의 마지막 값에만 단위가 붙었을 때 전체 목록을 보존합니다.
+  // 숫자와 쉼표·and·및만 연속한 경우로 제한해 본문 숫자를 임의로 묶지 않습니다.
+  const sharedUnitSeries = () =>
+    new RegExp(`((?:${number}\\s*(?:,\\s*(?:and\\s*)?|;\\s*|\\band\\b\\s*|및\\s*))+)$`, "i");
   function quantities(raw, { kind = "concentration", field = "" } = {}) {
     const original = flat(raw);
     if (!present(original)) return [];
@@ -154,7 +203,8 @@
         .replace(/\bdays?\s+(\d+(?:\.\d+)?)/gi, "$1 days");
     const result = [];
     for (const m of s.matchAll(quantityPattern())) {
-      const prefix = s.slice(Math.max(0, m.index - 45), m.index),
+      const before = s.slice(0, m.index),
+        prefix = before.slice(-45),
         suffix = s.slice(m.index + m[0].length, m.index + m[0].length + 45);
       const localKind =
         kind === "concentration" &&
@@ -164,11 +214,21 @@
           : kind;
       const rule = unitRule(m[4], localKind);
       if (!rule) continue;
-      const rawValue = m[1].trim().replace(/^[<>=≤≥]\s*/, ""),
-        values = [
-          Number(rawValue),
-          ...(m[3] == null ? [] : [Number(m[3])]),
-        ].map((v) => v * rule.factor);
+      const rawValue = m[1].trim().replace(/^[<>=≤≥]\s*/, "");
+      // 공백 없는 쉼표는 천 단위와 목록을 구별할 수 없어 완료로 표시하지 않습니다.
+      const compactComma = /\d,\s*$/.test(before) && !/^\s/.test(m[0]);
+      const seriesPrefix = !compactComma && /^\s/.test(m[0])
+        ? before.match(sharedUnitSeries())?.[1] || ""
+        : "";
+      const seriesSources = seriesPrefix
+        ? [...seriesPrefix.matchAll(new RegExp(number, "g"))].map((v) => v[0])
+        : [];
+      const uncertainSeries = compactComma ||
+        (seriesSources.length > 0 && (m[2] != null || /^[<>=≤≥]/.test(m[1].trim())));
+      const rawSources = seriesSources.length && !uncertainSeries
+        ? [...seriesSources, rawValue]
+        : [rawValue, ...(m[3] == null ? [] : [m[3]])];
+      const values = rawSources.map((v) => Number(v) * rule.factor);
       if (!values.every(Number.isFinite)) continue;
       // hpf/dpf는 연령입니다. 'from day'는 시작점일 수 있어 노출시간으로 확정하지 않습니다.
       const uncertainStart =
@@ -187,24 +247,32 @@
       const exactTime = ["time", "age", "recovery", "embryo_age"].includes(
         rule.dimension,
       );
-      const display = `${comparison}${formatNumber(values[0], exactTime ? "" : rawValue)}${m[2] ? ` ${m[2] === "+/-" ? "±" : m[2]} ${formatNumber(values[1], exactTime ? "" : m[3])}` : ""} ${rule.unit}${basis ? " " + basis : ""}`;
+      const display = seriesSources.length && !uncertainSeries
+        ? `${values.map((v, i) => formatNumber(v, exactTime ? "" : rawSources[i])).join(", ")} ${rule.unit}${basis ? " " + basis : ""}`
+        : `${comparison}${formatNumber(values[0], exactTime ? "" : rawValue)}${m[2] ? ` ${m[2] === "+/-" ? "±" : m[2]} ${formatNumber(values[1], exactTime ? "" : m[3])}` : ""} ${rule.unit}${basis ? " " + basis : ""}`;
       result.push({
         original,
-        matched_text: m[0],
+        matched_text: seriesPrefix ? seriesPrefix + m[0] : m[0],
         field,
-        status: uncertainStart ? "pending" : "converted",
-        reason: uncertainStart
-          ? "노출 개시 시점과 실제 노출기간을 구분해야 합니다."
-          : "명시된 단위의 같은 차원 환산",
+        status: uncertainStart || uncertainSeries ? "pending" : "converted",
+        reason: uncertainSeries
+          ? "쉼표로 이어진 숫자열의 구분 또는 한정어가 모호해 전체 수치를 환산하지 않았습니다."
+          : uncertainStart
+            ? "노출 개시 시점과 실제 노출기간을 구분해야 합니다."
+            : seriesSources.length
+              ? "명시된 동일 단위의 수치열 전체 환산"
+              : "명시된 단위의 같은 차원 환산",
         dimension: rule.dimension,
-        values: uncertainStart ? null : values,
+        values: uncertainStart || uncertainSeries ? null : values,
         unit: rule.unit,
         comparison,
-        shape: m[2]
-          ? m[2] === "±" || m[2] === "+/-"
-            ? "plus_minus"
-            : "range"
-          : "scalar",
+        shape: seriesSources.length && !uncertainSeries
+          ? "series"
+          : m[2]
+            ? m[2] === "±" || m[2] === "+/-"
+              ? "plus_minus"
+              : "range"
+            : "scalar",
         mass_basis:
           basis ||
           (["feed", "tissue", "sediment"].includes(localKind)
@@ -212,7 +280,7 @@
             : "not_applicable"),
         concentration_role: role,
         factor: rule.factor,
-        display: uncertainStart ? "시점 역할 확인 필요" : display,
+        display: uncertainSeries ? "수치열 확인 필요" : uncertainStart ? "시점 역할 확인 필요" : display,
       });
     }
     return result.length
@@ -334,9 +402,8 @@
       weathering: present(x.mp?.weathering) ? x.mp.weathering : null,
       administered_form: present(x.administered_form)
         ? x.administered_form
-        : present(x.subtype)
-          ? x.subtype
-          : null,
+        : null,
+      cas_audit: auditCas(x),
       reason: main
         ? "원문명과 기존 영문 분류를 보존한 팀 분류 대응값. 원문 대조 필요."
         : "주분류의 근거가 부족하여 보류",
@@ -644,6 +711,7 @@
     unitRule,
     particleSize,
     classify,
+    auditCas,
     exposure,
     graphAudit,
     photoEligibility,

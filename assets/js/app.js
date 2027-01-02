@@ -3724,12 +3724,24 @@ ${doc.text}`;
   function chemicalStandardCard(x) {
     const c = globalThis.FishStandards?.classify(x);
     if (!c) return "";
+    const cas = c.cas_audit || {};
+    const casStatus = {
+      unreported_pending: "원문 번호 미보고 · 확인 보류",
+      invalid_number: "번호 형식·검증 숫자 오류",
+      candidate_pending: "외부 후보 · 투입 물질 확인 보류",
+      paper_reported_form_missing: "논문 번호 · 투입 형태 확인 보류",
+      paper_reported_form_unverified: "논문 번호 · 투입 형태 대조 필요",
+    }[cas.status] || "확인 보류";
     return `<div class="card" style="margin-top:12px"><h3>팀 기준 물질분류 <span class="ptype">v1</span></h3>${kv(
       [
         ["원문 명칭", t(c.original_name)],
         ["표준 주분류", t(c.main || "미확인")],
         ["세부분류", t(c.detail || "미확인")],
         ["실제 투입 형태", t(c.administered_form || "미확인")],
+        [
+          "CAS No. 검토 상태",
+          `${t(cas.reported || "미보고")} · ${esc(casStatus)}<br><span class="src">${esc(cas.reason || "")}</span>`,
+        ],
         ...(c.size
           ? [
               [

@@ -60,6 +60,28 @@ test("does not convert absence, molarity, unknown mass basis or months into plau
   assert.equal(S.unitRule("mg/kg bw/day", "dose").unit, "mg/kg bw/day");
   assert.equal(S.unitRule("mg/kg feed", "dose"), null);
 });
+test("shared-unit concentration series keeps every reported value and does not misread grouped digits", () => {
+  const cip = "CIP: 100, 50, 25, 12.5, 6.25, and 3.13 mg L−1";
+  const converted = S.quantities(cip)[0];
+  assert.equal(converted.original, cip);
+  assert.equal(converted.status, "converted");
+  assert.equal(converted.shape, "series");
+  assert.equal(converted.matched_text, "100, 50, 25, 12.5, 6.25, and 3.13 mg/L");
+  assert.deepEqual(plain(converted.values), [100000, 50000, 25000, 12500, 6250, 3130]);
+  assert.equal(converted.unit, "µg/L");
+  assert.equal(converted.display, "100000, 50000, 25000, 12500, 6250, 3130 µg/L");
+
+  const smx = S.quantities("SMX: 15, 5, 1.67, 0.56 and 0.19 mg L−1")[0];
+  assert.deepEqual(plain(smx.values), [15000, 5000, 1670, 560, 190]);
+  assert.equal(smx.shape, "series");
+  assert.deepEqual(plain(S.quantities("0, 10, 20 ng/L")[0].values), [0, 0.01, 0.02]);
+
+  const ambiguous = S.quantities("1,000 mg/L")[0];
+  assert.equal(ambiguous.status, "pending");
+  assert.equal(ambiguous.values, null);
+  assert.equal(ambiguous.original, "1,000 mg/L");
+  assert.deepEqual(plain(S.quantities("1–2 mg/L")[0].values), [1000, 2000]);
+});
 test("embryo age, upper-limit exposure time, recovery and observation times remain distinct", () => {
   const group = {
     id: "G1",
@@ -154,6 +176,29 @@ test("plastic material, original name, boundary size and weathering are separate
     }).detail,
     "농약 유래 변환산물",
   );
+});
+test("CAS review preserves reported number but never treats subtype or a check digit as form verification", () => {
+  const paper = S.classify({
+    id: "T1",
+    name: "Cadmium",
+    subtype: "stable isotopes and CdCl2 containing Cd",
+    cas: "23100-12-1",
+    cas_source: "paper",
+  });
+  assert.equal(paper.administered_form, null);
+  assert.equal(paper.cas_audit.status, "paper_reported_form_missing");
+  assert.equal(paper.cas_audit.verified, false);
+  const explicit = S.auditCas({
+    cas: "120-80-9",
+    cas_source: "paper",
+    administered_form: "Catechol",
+  });
+  assert.equal(explicit.format_valid, true);
+  assert.equal(explicit.status, "paper_reported_form_unverified");
+  assert.equal(explicit.verified, false);
+  assert.equal(S.auditCas({ cas: "120-80-8", cas_source: "paper" }).status, "invalid_number");
+  assert.equal(S.auditCas({ cas: "NR", cas_source: "unreported" }).status, "unreported_pending");
+  assert.equal(S.auditCas({ cas: "120-80-9", cas_source: "external_db" }).status, "candidate_pending");
 });
 test("graph notes cannot claim completion when series counts disagree", () => {
   const f = {
